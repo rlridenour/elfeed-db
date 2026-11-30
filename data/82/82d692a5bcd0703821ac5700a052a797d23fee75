@@ -1,0 +1,168 @@
+<p>At work we have a sort of small chess club. We play some online games between colleagues, and afterwards we talk about the most notable moves. Most of us work remotely, so the routine is simple: we line up our calendars and, shortly after, we meet for an online game on a website like chess.com. Nothing complex, easy for everyone.</p>
+<p>Then, since some of my colleagues use Emacs, I asked myself: why not use it? Some time ago I wrote an article about <a href="https://en.andros.dev/blog/d8b3a759/playing-chess-online-with-emacs/">playing chess online with Emacs</a>. Among the different options, I explained that <code>chess</code> lets you play against the machine (with a simple but fun AI), over a local network, against ICS servers (platforms for playing online) and over IRC. Yes, through an IRC server! It uses a private conversation where commands and moves are sent. So, if we wanted to play among ourselves, all we would need is a daemon running an IRC server.</p>
+<p>Right, we need 2 pieces to play online:</p>
+<ul>
+<li>An IRC server, such as ngircd.</li>
+<li>The <code>chess</code> package installed in Emacs.</li>
+</ul>
+<p>There was one problem, though: the IRC integration in <code>chess</code> was broken, so I fixed it. The branch of <a href="https://github.com/jwiegley/emacs-chess/pull/42" rel="noopener noreferrer" target="_blank">PR #42</a> in <code>emacs-chess</code> is still waiting for review, but it works perfectly. I also added the <code>chess-irc-engage</code> function to challenge a friend by their nick.</p>
+<p>So the flow of a game is as follows:</p>
+<pre class="mermaid">sequenceDiagram
+    participant A as Ana's Emacs
+    participant S as ngircd
+    participant P as Pepe's Emacs
+    A->>S: Connects as ana-chess
+    P->>S: Connects as pepe-chess
+    A->>S: Challenges pepe-chess
+    S->>P: "Do you wish to play a chess game against Ana?"
+    P->>S: Accepts
+    A->>S: e4
+    S->>P: e4
+    P->>S: e5
+    S->>A: e5</pre>
+<p><code>e4</code> and <code>e5</code> are moves in algebraic notation: the file as a letter and the rank as a number.</p>
+<p>Let's set up the pieces on the board.</p>
+<h2 id="blog-single-content__title--irc-server" class="blog-single__content-title">IRC server</h2>
+<p>The <a href="https://ngircd.barton.de/" rel="noopener noreferrer" target="_blank">ngircd</a> server is written in C and is very lightweight. Installing it on Debian/Ubuntu is easy:</p>
+<pre class="highlight"><code class="language-shell">sudo apt install ngircd</code></pre>
+<p>Replace its configuration in <code>/etc/ngircd/ngircd.conf</code> with:</p>
+<pre class="highlight"><code class="language-ini">[Global]
+    Name = chess.example.org
+    Info = Private IRC for chess.el
+    Listen = 0.0.0.0
+    Ports = 6667
+    MotdPhrase = Chess only. Challenge with M-x chess-irc-engage
+    PidFile = /run/ngircd/ngircd.pid
+    ServerUID = irc
+    ServerGID = irc
+
+[Limits]
+    MaxNickLength = 20
+
+[Options]
+    PAM = no
+    DNS = no
+    Ident = no
+
+[Channel]
+    Name = #chess
+    Topic = Waiting room
+    Modes = tn</code></pre>
+<p>Check the configuration:</p>
+<pre class="highlight"><code class="language-shell">sudo ngircd --configtest</code></pre>
+<p>and restart:</p>
+<pre class="highlight"><code class="language-shell">sudo systemctl restart ngircd</code></pre>
+<p>You now have an IRC server for our chess club.</p>
+<p>There is no password: anyone who reaches port 6667 can play, or start using it for malicious purposes. My advice is to restrict network access with a firewall that only allows your friends' IPs, or to put the server inside a VPN. I leave the decision in your hands.</p>
+<p>Now let's jump to the client.</p>
+<h2 id="blog-single-content__title--setting-up-emacs" class="blog-single__content-title">Setting up Emacs</h2>
+<p>You need Emacs 30 or later. Add this to your <code>init.el</code>:</p>
+<pre class="highlight"><code class="language-elisp">(use-package chess
+  :vc (:url "https://github.com/tanrax/emacs-chess"
+       :branch "fix/chess-irc"
+       :rev :newest)
+  :custom
+  (chess-irc-server "chess.example.org")
+  (chess-irc-port 6667)
+  (chess-irc-nick "mynick-chess")
+  (chess-full-name "My Name"))</code></pre>
+<p>Replace <code>chess.example.org</code> with the IP or domain of your IRC server, and <code>mynick-chess</code> with the nick you want to use.</p>
+<p>Evaluate it and your Emacs is ready to play.</p>
+<p>A game goes like this:</p>
+<ol>
+<li>You both run <code>M-x chess-irc</code> and press Enter at each prompt to accept the configured server, port and nick. You will see <code>Waiting for opponent — send /msg or use M-x chess-irc-engage</code>.</li>
+<li>The challenger runs <code>M-x chess-irc-engage</code> from the board and types the friend's nick, for example <code>pepe-chess</code>.</li>
+<li>The friend sees <code>Do you wish to play a chess game against My Name?</code> and answers <code>y</code>.</li>
+<li>Whoever wants white makes the first move. The other player will see <code>Your opponent played the first move, you are now black</code>.</li>
+</ol>
+<p><img alt="Chess board in Emacs" src="https://img.andros.dev/4O_LCnZveuZGMIYPBx_5cI9J6hA=/filters:format(avif):quality(85)/https://andros.dev/media/blog/2026/05/chess_emacs_board.png" /></p>
+<p>During the game you have some useful commands:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Action</th>
+<th>Key</th>
+<th>Command</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Offer a draw</td>
+<td><code>C-c C-d</code></td>
+<td><code>chess-display-draw</code></td>
+</tr>
+<tr>
+<td>Resign</td>
+<td><code>C-c C-r</code></td>
+<td><code>chess-display-resign</code></td>
+</tr>
+<tr>
+<td>Ask to take back</td>
+<td><code>C-c C-t</code></td>
+<td><code>chess-display-undo</code></td>
+</tr>
+<tr>
+<td>Abort the game</td>
+<td><code>C-c C-a</code></td>
+<td><code>chess-display-abort</code></td>
+</tr>
+</tbody>
+</table>
+</div><p>Want to talk to your opponent? Press <code>"</code> on the board: a chat buffer opens, where you type each message and send it with Enter.</p>
+<p>And if you are brave, you can also challenge someone from any IRC client:</p>
+<pre class="highlight"><code class="language-text">/msg mynick-chess chess match Pepe</code></pre>
+<p>Mind you, you will then have to type your moves by hand, in algebraic notation. I think it can be fun if you have a physical board in front of you.</p>
+<h2 id="blog-single-content__title--bot" class="blog-single__content-title">Bot</h2>
+<p>It could be fun to have an AI (not an LLM) to play with you: a special nick that is always online and ready for a game.</p>
+<p>For that you need a headless chess engine. It is software that lets you play chess without a graphical interface, just by sending and receiving moves. Today, the strongest free one you can find is <a href="https://stockfishchess.org/" rel="noopener noreferrer" target="_blank">Stockfish</a>.</p>
+<p>However, Stockfish can only think about one move at a time. It cannot handle several games in parallel, and the bot may well be playing with several people at once. There are many solutions, but the simplest is a queue of move requests. Every time a player moves, the bot takes the whole game and sends it to a free engine, in order of arrival. When the engine finishes thinking, it returns the move to the bot, which sends it to the opponent. Luckily, the slowness of the human brain plays in our favour. While the human plans their move, the engine can be busy with another player's game.</p>
+<pre class="mermaid">flowchart LR
+    A[Ana's Emacs] <--> I[ngircd]
+    P[Pepe's Emacs] <--> I
+    I <--> B[Bot]
+    B --> Q[(Engine queue)]
+    Q --> S1[Stockfish 1]
+    Q --> S2[Stockfish 2]</pre>
+<p>If you want a ready-to-use solution, I implemented it in the <a href="https://git.andros.dev/andros/chess-irc-bot">chess-irc-bot</a> repository. A single command starts the ngircd server and the bots:</p>
+<pre class="highlight"><code class="language-shell">git clone https://git.andros.dev/andros/chess-irc-bot.git
+cd chess-irc-bot
+docker compose up -d --build</code></pre>
+<p>I set up 4 nicks, one per difficulty level.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Nick</th>
+<th>Difficulty</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>bot-easy</code></td>
+<td>Elo 1320</td>
+</tr>
+<tr>
+<td><code>bot-normal</code></td>
+<td>Elo 2000</td>
+</tr>
+<tr>
+<td><code>bot-hard</code></td>
+<td>Elo 2800</td>
+</tr>
+<tr>
+<td><code>bot-perfect</code></td>
+<td>Stockfish with no limits</td>
+</tr>
+</tbody>
+</table>
+</div><p>With <code>M-x chess-irc-engage</code> you can challenge any of them. If you want white, make the first move. If you prefer black, press the space bar to give the bot the first move.</p>
+<h2 id="blog-single-content__title--final-notes" class="blog-single__content-title">Final notes</h2>
+<p>There are much more complex solutions with many more options, such as rankings. We are full of limitations:</p>
+<ul>
+<li><strong>No encryption or authentication</strong>: anyone who reaches the port can use someone else's nick.</li>
+<li><strong>No arbiter</strong>: each Emacs validates the moves and keeps its own clock.</li>
+<li><strong>One connection per game</strong>: each game opens an IRC connection with your nick, so two games at once need two nicks.</li>
+<li><strong>No history</strong>: games are not recorded, and there is no way to review them later.</li>
+</ul>
+<p>Still, it is enough to play with friends or against a good bot: it is built with a simple IRC server, a free chess engine and a few lines of Python. It is even a good option for small remote chess communities or federations.</p>
+<p>The natural next step would be a simple TUI or GUI client that speaks the same IRC protocol, so you no longer depend on Emacs. A master move. For now I am happy playing with my colleagues and challenging the bots in my spare time.</p>
+<p>I only have one question left: white or black?</p><hr><p>Help me keep writing Every coffee gives me a push toward the next article. <a href="https://ko-fi.com/W7W02LB83">Sure, it's on me!</a></p><p>Send an email to <a href="mailto:comment+article-6981043b@andros.dev" class="link">comment+article-6981043b@andros.dev</a> to leave a comment. The subject will be ignored.</p>

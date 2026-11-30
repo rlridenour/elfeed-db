@@ -1,0 +1,250 @@
+<h1>Updating named-let: ignored bindings, multi-form inits, and more</h1>
+
+<p>
+  <code>named-let</code> is a small Common Lisp library of Scheme-inspired
+  binding macros: <code>named-let</code>, <code>named-lambda</code>,
+  <code>letrec</code>, <code>letrec*</code>, <code>flambda</code>, and a
+  Lisp-1 style <code>define</code>.  It also provides an extended
+  <code>let</code> that you can shadow-import in place of the standard one.
+  This post describes a round of changes to the library: a new way to ignore
+  bindings, clarified handling of multi-form bindings, a bug fix, and
+  improvements to documentation and tests.
+</p>
+
+<h2>Ignored bindings with <code>_</code></h2>
+
+<p>
+  Sometimes you want to bind something only for its side effect.  In standard
+  Common Lisp you must invent a variable and declare it ignored:
+</p>
+
+<pre><code>(let ((a 22)
+      (dummy1 (format t "foo"))
+      (b (sqrt 2))
+      (dummy2 (format t "bar")))
+  (declare (ignore dummy1 dummy2))
+  body)</code></pre>
+
+<p>
+  Now the extended <code>let</code> does this for you.  Any binding of the
+  symbol <code>_</code> is replaced by a fresh uninterned symbol (a gensym),
+  and a single <code>ignore</code> declaration for all such symbols is added
+  at the start of the body:
+</p>
+
+<pre><code>(let ((a 22)
+      (_ (format t "foo"))
+      (b (sqrt 2))
+      (_ (format t "bar")))
+  body)
+
+;; expands to
+
+(let ((a 22)
+      (#:ignore-1 (format t "foo"))
+      (b (sqrt 2))
+      (#:ignore-2 (format t "bar")))
+  (declare (ignore #:ignore-1 #:ignore-2))
+  body)</code></pre>
+
+<p>
+  A few details worth knowing:
+</p>
+
+<ul>
+  <li>
+    The init forms are still evaluated, and in order, so <code>_</code> is
+    useful for side effects.
+  </li>
+  <li>
+    You can have any number of <code>_</code> bindings; each gets its own
+    gensym, so there is no &ldquo;variable occurs more than once&rdquo; error.
+  </li>
+  <li>
+    The bare forms <code>_</code> and <code>(_)</code> are accepted and bind
+    to <code>nil</code>.
+  </li>
+  <li>
+    <code>_</code> is matched by <em>name</em>, not by identity, so it works
+    no matter which package your code is read in.
+  </li>
+  <li>
+    A <code>declare</code> at the start of your own body coexists with the
+    generated one.
+  </li>
+  <li>
+    Because the generated declaration is placed first, the ignored variable
+    can never be referenced from the body; <code>_</code> is not a variable
+    you can read.
+  </li>
+</ul>
+
+<p>
+  The same convention applies to a named <code>let</code>, because its
+  bindings become the parameters of a <code>named-lambda</code>, and to
+  <code>named-lambda</code> parameters themselves:
+</p>
+
+<pre><code>(funcall (named-lambda second-arg (_ x _) x) 1 3 2)
+;; =&gt; 3
+
+(funcall (named-lambda f (a &amp;optional (_ 9)) (+ a 3)) 1)
+;; =&gt; 4</code></pre>
+
+<h2>Multiple forms in a binding</h2>
+
+<p>
+  A binding in the extended <code>let</code> may contain more than one init
+  form.  The forms are wrapped in a <code>progn</code> and the last value is
+  bound:
+</p>
+
+<pre><code>(let ((a (format t "binding a") (+ 2 (sqrt x))))
+  (+ a b))
+
+;; expands to
+
+(let ((a (progn (format t "binding a") (+ 2 (sqrt x)))))
+  (+ a b))</code></pre>
+
+<p>
+  The library already handled this, so no code change was needed, but it is
+  now pinned down with a test and documented.  As in standard Lisp, a bare
+  variable <code>y</code> or a one-element binding <code>(z)</code> is bound
+  to <code>nil</code>, and all bindings are made in parallel: init forms do
+  not see the new variables.
+</p>
+
+<h2>How the expansion works</h2>
+
+<p>
+  The extended <code>let</code> looks at its first argument.  If it is a list
+  (or <code>nil</code>), it is an ordinary binding list; the macro walks the
+  bindings, replaces each <code>_</code> with a gensym while collecting the
+  gensyms, and emits the underlying <code>let</code> with the bindings, an
+  optional <code>(declare (ignore ...))</code>, and the body.  If the first
+  argument is a symbol, it is the name of a named <code>let</code> and the
+  expansion is a <code>funcall</code> of a <code>named-lambda</code>.
+</p>
+
+<p>
+  As before, the macros are <em>SERIES</em>-aware.  Expansions refer to
+  <code>let</code> and <code>funcall</code> in the <code>SERIES</code>
+  package when it is loaded and the symbol is fbound there, and to
+  <code>COMMON-LISP</code> otherwise.  That is why an expansion you inspect
+  in an image with SERIES loaded will begin with
+  <code>series::let</code>.  Expansion templates use qualified symbols so
+  they resolve to <code>COMMON-LISP</code> symbols regardless of any
+  shadowing in the consumer's package.
+</p>
+
+<h2>A bug fix in <code>named-lambda</code></h2>
+
+<p>
+  Writing more tests for <code>_</code> turned up two bugs in
+  <code>named-lambda</code>, which also supports <code>_</code> parameters:
+</p>
+
+<ol>
+  <li>
+    The binding that extracts an optional docstring had a misplaced
+    parenthesis, which made the <code>let*</code> binding spec malformed and
+    caused a compile error in the macro definition.
+  </li>
+  <li>
+    It recognised <code>_</code> by comparing with <code>eq</code> against
+    the symbol <code>named-let::_</code>.  A <code>_</code> read in any other
+    package is a different symbol and so was not recognised, leading to a
+    &ldquo;variable <code>_</code> occurs more than once in the lambda
+    list&rdquo; error.  It now compares symbol names, exactly as
+    <code>let</code> does.
+  </li>
+</ol>
+
+<h2>Docstrings and comments</h2>
+
+<p>
+  Every macro in the library now has a docstring.  <code>named-lambda</code>
+  and <code>named-let</code> were missing them, and <code>letrec*</code> had
+  copied <code>letrec</code>'s text; it now says its bindings are initialised
+  sequentially so later ones can use earlier ones.  I also added short
+  comments in the places where the code is not self-explanatory: the
+  gensym-and-declare logic in <code>let</code>, the difference between
+  <code>letrec</code> (simultaneous assignment) and <code>letrec*</code>
+  (sequential assignment), and the <code>_</code> handling in
+  <code>named-lambda</code>.
+</p>
+
+<h2>Tests</h2>
+
+<p>
+  The FiveAM suite grew from 24 to 44 checks.  The new tests cover:
+</p>
+
+<ul>
+  <li>
+    <code>_</code> in <code>let</code>: evaluation order of the init forms,
+    the shape of the expansion (distinct uninterned symbols and a single
+    <code>declare</code>), bare <code>_</code> and <code>(_)</code>,
+    all-<code>_</code> binding lists, and a user <code>declare</code>
+    alongside the generated one.
+  </li>
+  <li>
+    Multi-form bindings, both the expansion and the resulting value and side
+    effects.
+  </li>
+  <li>
+    Parallel binding semantics and a <code>let</code> with only a
+    <code>declare</code> in its body.
+  </li>
+  <li>
+    <code>named-lambda</code> with repeated <code>_</code> parameters,
+    <code>_</code> with a default in <code>&amp;optional</code>, and a
+    docstring.
+  </li>
+</ul>
+
+<p>
+  Run them with <code>(asdf:test-system "named-let-test")</code>.  One
+  practical note when writing your own: do not use names locked by the
+  implementation (such as <code>loop</code> or <code>count</code>) as the
+  name of a named <code>let</code>.
+</p>
+
+<h2>Documentation</h2>
+
+<p>
+  The README was rewritten with a summary table and examples for every macro,
+  including the previously undocumented <code>flambda</code>.  Along the way I
+  corrected a few inaccuracies: the clone URL, and the claim that
+  <code>define</code> defines <em>local</em> functions (it is a top-level
+  form that stores the function in the symbol's value cell and defines a
+  macro that <code>funcall</code>s it).
+</p>
+
+<p>
+  There is also a short section on choosing a name for a named
+  <code>let</code>.  When the name just means &ldquo;go around again&rdquo;, a
+  short one such as <code>next</code> or <code>l</code> reads well:
+</p>
+
+<pre><code>(named-let next ((i 0) (acc '()))
+  (if (= i 5)
+      (nreverse acc)
+      (next (1+ i) (cons (* i i) acc))))
+;; =&gt; (0 1 4 9 16)</code></pre>
+
+<p>
+  You cannot call it <code>loop</code>: <code>COMMON-LISP</code> already binds
+  that symbol as a macro, and implementations such as SBCL lock the package.
+  The same is true of other standard names like <code>count</code>.
+</p>
+
+<h2>Getting it</h2>
+
+<p>
+  The code is on GitHub at
+  <a href="https://github.com/jrm-code-project/named-let">jrm-code-project/named-let</a>.
+  Clone it into your Quicklisp <code>local-projects</code> directory and load
+  it with <code>(ql:quickload "named-let")</code>.
+</p>

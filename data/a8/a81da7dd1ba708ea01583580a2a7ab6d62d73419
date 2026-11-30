@@ -1,0 +1,672 @@
+<p><em>By Robert Smith</em></p>
+<p><em>This post introduces a new algorithm for extracting hexadecimal
+digits of <span class="math-inline">\(\pi\)</span> without computing the preceding digits. It beats the
+standard term-by-term evaluations of Bailey-Borwein-Plouffe (BBP), Bellard,
+and <a href="http://www.stylewarning.com/posts/beating-bellard/">Huvent</a> on operation count by a substantial
+margin.</em></p>
+<div>
+<hr />
+<h2>Contents</h2>
+<nav id="TableOfContents">
+<ol>
+<li><a href="https://www.stylewarning.com/posts/index.xml#the-bbp-trick-and-formula-convergence">The BBP trick and formula convergence</a></li>
+<li><a href="https://www.stylewarning.com/posts/index.xml#lining-up-denominators">Lining up denominators</a></li>
+<li><a href="https://www.stylewarning.com/posts/index.xml#four-powers-in-two-exponentiations">Four powers in two exponentiations</a></li>
+<li><a href="https://www.stylewarning.com/posts/index.xml#sharing-work-across-denominators">Sharing work across denominators</a>
+<ol>
+<li><a href="https://www.stylewarning.com/posts/index.xml#grouping-by-denominator-pairing">Grouping by denominator pairing</a></li>
+<li><a href="https://www.stylewarning.com/posts/index.xml#grouping-by-prime-powers">Grouping by prime powers</a></li>
+</ol>
+</li>
+<li><a href="https://www.stylewarning.com/posts/index.xml#notes-on-a-high-performance-implementation">Notes on a high-performance implementation</a>
+<ol>
+<li><a href="https://www.stylewarning.com/posts/index.xml#simd-with-paired-denominators">SIMD with paired denominators</a></li>
+<li><a href="https://www.stylewarning.com/posts/index.xml#simd-with-prime-powers">SIMD with prime powers</a></li>
+</ol>
+</li>
+<li><a href="https://www.stylewarning.com/posts/index.xml#a-pedagogical-common-lisp-implementation">A pedagogical Common Lisp implementation</a></li>
+</ol>
+</nav>
+<hr />
+</div>
+<p>The key insights come from the following identity:</p>
+<div class="math-display">\[
+\boxed{
+\pi = \sum_{k=0}^{\infty}
+\frac{(-1)^{\lfloor k/2\rfloor}\big(2^{1-3k}+2^{-1-5k}\big)
++ (-1)^k\big(2^{-1-6k}+2^{-4-10k}\big)}{2k+1}.
+}
+\]</div><p>The underlying series goes back to Euler, but I&rsquo;ve rearranged it to
+exploit more efficient evaluation. Collecting its terms by odd
+denominators lets us share the arithmetic in two places:</p>
+<ol>
+<li>
+<p>The common denominator <span class="math-inline">\(M=2k+1\)</span> means we can add four remainders and
+divide once. The surprise is that we don&rsquo;t have to compute those remainders
+independently either. The gaps between the exponents are small multiples
+of <span class="math-inline">\(k\)</span> plus constants, so one starting power and the step <span class="math-inline">\(2^k\bmod M\)</span>
+let us reach the others by multiplication.</p>
+</li>
+<li>
+<p>We can also share arithmetic <em>between</em> denominators by using their
+common factors. We show two ways to do that:</p>
+<ul>
+<li>Group by denominator pairs: When <span class="math-inline">\(M\)</span>
+and <span class="math-inline">\(3M\)</span> are both in range, work modulo <span class="math-inline">\(3M\)</span>. Two full
+exponentiations give us up to eight powers of two, and we still divide
+just once.</li>
+<li>Group by prime powers:
+Split each fraction over the prime powers in its denominator. All
+contributions over the same prime power share one modular exponentiation
+and one division. The sieve uses asymptotically more memory than pairing,
+but its running time is also asymptotically improved.</li>
+</ul>
+</li>
+</ol>
+<p>In my AVX-512 implementation, I timed the extraction of 12 hexadecimal digits
+after skipping the first trillion. On 32 threads, denominator pairing was
+1.62Ã as fast as Huvent and prime-power grouping was 5.56Ã as fast.</p>
+<h2 id="the-bbp-trick-and-formula-convergence">The BBP trick and formula convergence</h2>
+<p>To see where the savings come from, let&rsquo;s recall the BBP
+trick. To skip <span class="math-inline">\(n\)</span> hex digits, shift <span class="math-inline">\(\pi\)</span> left by <span class="math-inline">\(d=4n\)</span> bits and
+take the fractional part. Shifting by <span class="math-inline">\(d\)</span> bits adds <span class="math-inline">\(d\)</span> to each
+exponent, so we&rsquo;re left adding and subtracting terms of the form <span class="math-inline">\(2^E/N\)</span>.
+When <span class="math-inline">\(E\ge 0\)</span>, write <span class="math-inline">\(2^E=qN+r\)</span>. Then <span class="math-inline">\(2^E/N=q+r/N\)</span>, and we don&rsquo;t
+care about <span class="math-inline">\(q\)</span>: it&rsquo;s an integer. Even at <span class="math-inline">\(d=4{,}000{,}000\)</span>, we can
+compute <span class="math-inline">\(r=2^E\bmod N\)</span> without ever constructing a four-million-bit
+numerator.</p>
+<p>The terms with <span class="math-inline">\(E&lt;0\)</span> make up the tail. They decay geometrically, so we
+sum them directly, keeping enough guard bits to settle the last digit we
+want.</p>
+<p>The above is essentially the BBP trick, and is the basis for three decades
+of digit extraction algorithms.</p>
+<p>As such, when I was programmatically looking for efficient BBP-formula,
+I ranked them by how many fractions I'd have to evaluate to reach a given
+digit. Each fraction in the main loop costs me a modular exponentiation and
+a division. Bellard&rsquo;s formula
+advances 10 bits for every seven fractions; Huvent&rsquo;s formula advances 12
+bits for every eight. After finding Huvent&rsquo;s formula independently, I&rsquo;ve
+tried feverishly to find one with a better ratio, without success. So I
+looked toward ways of optimizing existing series.</p>
+<p>One clue tipped me off. There&rsquo;s a choice hiding in the last step of
+<a href="https://bellard.org/pi/pi_bin/pi_bin.html">Bellard&rsquo;s terse derivation</a>. He has
+one sum in powers of <span class="math-inline">\(1/4\)</span> and another in powers of <span class="math-inline">\(1/1024\)</span>. Since
+<span class="math-inline">\(4^5=1024\)</span>, splitting the first sum into five progressions lets him write
+both sums in powers of <span class="math-inline">\(1/1024\)</span>. What if, instead of lining up the powers,
+we lined up the <em>denominators</em>?</p>
+<h2 id="lining-up-denominators">Lining up denominators</h2>
+<p>Lining up denominators seemed hard with the many-term series of Bellard and
+Huvent. One good place I found to try this is a series <a href="https://scholarlycommons.pacific.edu/euler-works/706/">Euler</a>
+wrote down in 1779, as noted by
+<a href="https://scholarlycommons.pacific.edu/euleriana/vol3/iss1/3/">Craig-Wood</a>, who
+used it himself to write an extraction program<sup id="fnref:1"><a class="footnote-ref" href="https://www.stylewarning.com/posts/index.xml#fn:1">1</a></sup>. The starting point
+is Hutton&rsquo;s arctangent identity (which Bellard lists):</p>
+<div class="math-display">\[
+2\arctan\left(\frac13\right)+\arctan\left(\frac17\right)=\frac\pi4.
+\]</div><p>One way to check it is to multiply out <span class="math-inline">\((3-i)^2(7-i)=50(1-i)\)</span> and take
+the argument of each side. The usual Taylor series for these arctangents
+would give us powers of 3 and 7. To get powers of <em>two</em>, it helps that
+<span class="math-inline">\(3=4-1\)</span> and <span class="math-inline">\(7=8-1\)</span>.</p>
+<p>Consider <span class="math-inline">\(3-i\)</span> for example. Its argument is <span class="math-inline">\(-\arctan(1/3)\)</span>. Dividing by four
+doesn&rsquo;t change the angle, but it does put the number in a useful form:
+<span class="math-inline">\((3-i)/4=1-(1+i)/4\)</span>. Likewise, <span class="math-inline">\((7-i)/8=1-(1+i)/8\)</span>. The imaginary
+part of a logarithm is the argument, so taking <em>minus</em> the logarithm and
+keeping its imaginary part gives us the positive angle in each case.
+Expanding <span class="math-inline">\(-\log(1-z)=\sum_{j=1}^{\infty}z^j/j\)</span>, we get</p>
+<div class="math-display">\[
+\begin{aligned}
+F(a) := \arctan\left(\frac{1}{a-1}\right)
+&amp;= \operatorname{Im}\left[-\log\left(1-\frac{1+i}{a}\right)\right] \\
+&amp;= \sum_{j=1}^{\infty}\frac{\operatorname{Im}\big((1+i)^j\big)}{j\,a^j}.
+\end{aligned}
+\]</div><p>This converges absolutely for both <span class="math-inline">\(a=4\)</span> and <span class="math-inline">\(a=8\)</span>, since
+<span class="math-inline">\(\lvert 1+i\rvert=\sqrt{2}&lt;a\)</span>. Hutton&rsquo;s identity, multiplied by four,
+now reads <span class="math-inline">\(\pi=8F(4)+4F(8)\)</span>.</p>
+<p>The first four powers of <span class="math-inline">\(1+i\)</span> are <span class="math-inline">\(1+i,\;2i,\;-2+2i,\;-4\)</span>. Their
+imaginary parts are <span class="math-inline">\(1,2,2,0\)</span>: only three terms in each block of four
+survive. Since the fourth power is <span class="math-inline">\(-4\)</span>, increasing <span class="math-inline">\(j\)</span> by four
+multiplies <span class="math-inline">\((1+i)^j/a^j\)</span> by <span class="math-inline">\(-4/a^4\)</span>. That&rsquo;s <span class="math-inline">\(-1/64\)</span> in <span class="math-inline">\(F(4)\)</span>
+and <span class="math-inline">\(-1/1024\)</span> in <span class="math-inline">\(F(8)\)</span>. Each arctangent gives us three rows, one
+for each of <span class="math-inline">\(4m+1,\;4m+2,\;4m+3\)</span>. For instance, the <span class="math-inline">\(j=1,5,9,\ldots\)</span>
+row of <span class="math-inline">\(8F(4)\)</span> starts with <span class="math-inline">\(8/4=2\)</span>, then <span class="math-inline">\(-2/(5\cdot64)\)</span>. In
+Euler&rsquo;s formulation the six rows read:</p>
+<div class="math-display">\[
+\begin{aligned}
+\pi ={}&amp; 2\left(1
+- \frac{1}{5}\cdot\frac{1}{64}
++ \frac{1}{9}\cdot\frac{1}{64^2}
+- \frac{1}{13}\cdot\frac{1}{64^3} + \cdots\right) \\
+&amp;+ \frac{1}{2}\left(1
+- \frac{1}{3}\cdot\frac{1}{64}
++ \frac{1}{5}\cdot\frac{1}{64^2}
+- \frac{1}{7}\cdot\frac{1}{64^3} + \cdots\right) \\
+&amp;+ \frac{1}{4}\left(\frac{1}{3}
+- \frac{1}{7}\cdot\frac{1}{64}
++ \frac{1}{11}\cdot\frac{1}{64^2}
+- \frac{1}{15}\cdot\frac{1}{64^3} + \cdots\right) \\[4pt]
+&amp;+ \frac{1}{2}\left(1
+- \frac{1}{5}\cdot\frac{1}{1024}
++ \frac{1}{9}\cdot\frac{1}{1024^2}
+- \frac{1}{13}\cdot\frac{1}{1024^3} + \cdots\right) \\
+&amp;+ \frac{1}{16}\left(1
+- \frac{1}{3}\cdot\frac{1}{1024}
++ \frac{1}{5}\cdot\frac{1}{1024^2}
+- \frac{1}{7}\cdot\frac{1}{1024^3} + \cdots\right) \\
+&amp;+ \frac{1}{64}\left(\frac{1}{3}
+- \frac{1}{7}\cdot\frac{1}{1024}
++ \frac{1}{11}\cdot\frac{1}{1024^2}
+- \frac{1}{15}\cdot\frac{1}{1024^3} + \cdots\right).
+\end{aligned}
+\]</div><p><a href="https://tsukuba.repo.nii.ac.jp/record/2001720/files/RJ_51-1-177.pdf">Takahashi</a>
+writes this more straightforwardly as two sums distinguished by their exponential
+factors:</p>
+<div class="math-display">\[
+\begin{aligned}
+\pi ={}&amp; \frac{1}{4}\sum_{m=0}^{\infty}
+\left(-\frac{1}{64}\right)^m
+\left(\frac{8}{4m+1}+\frac{4}{4m+2}+\frac{1}{4m+3}\right) \\[4pt]
+&amp;+ \frac{1}{64}\sum_{m=0}^{\infty}
+\left(-\frac{1}{1024}\right)^m
+\left(\frac{32}{4m+1}+\frac{8}{4m+2}+\frac{1}{4m+3}\right).
+\end{aligned}
+\]</div><p>Notice the denominators of the fractions. Since <span class="math-inline">\(4m+2=2(2m+1)\)</span>, we can halve the
+numerator of the middle fraction and leave <span class="math-inline">\(2m+1\)</span> in the denominator.
+As <span class="math-inline">\(m\)</span> runs over the nonnegative integers, <span class="math-inline">\(2m+1\)</span> gives every positive
+odd integer. The other two progressions, <span class="math-inline">\(4m+1\)</span> and <span class="math-inline">\(4m+3\)</span>, split that
+same list between them. So each odd denominator appears twice in each sum.</p>
+<p>For example, consider the denominator 13. The first progression hits it
+at <span class="math-inline">\(m=3\)</span>; the middle one hits it at <span class="math-inline">\(m=6\)</span>, where the original
+denominator was 26. That&rsquo;s two contributions
+from the sum in powers of <span class="math-inline">\(1/64\)</span> and two from the sum in powers of
+<span class="math-inline">\(1/1024\)</span>. The powers are different, but <em>all four numerators can be added
+before we divide by 13</em>.</p>
+<p>Now write the odd denominator as <span class="math-inline">\(2k+1\)</span>. The middle fraction reaches it
+at <span class="math-inline">\(m=k\)</span>, so after halving the middle numerators their sum is</p>
+<div class="math-display">\[
+\frac12\left(-\frac1{64}\right)^k+\frac1{16}\left(-\frac1{1024}\right)^k
+=(-1)^k\big(2^{-1-6k}+2^{-4-10k}\big).
+\]</div><p>For the outer two fractions, follow the odd denominators <span class="math-inline">\(1,3,5,7,\ldots\)</span>
+in order. In the first sum the numerators go
+<span class="math-inline">\(2,\;1/4,\;-2/64,\;-1/(4\cdot64),\ldots\)</span>. Each is one eighth the
+magnitude of the last, but the sign changes only every <em>two</em> entries,
+when <span class="math-inline">\(m\)</span> advances. In the second sum the magnitudes start at <span class="math-inline">\(1/2\)</span>,
+then <span class="math-inline">\(1/64\)</span>, shrinking by a factor of 32 each time, with the same signs.
+So at <span class="math-inline">\(2k+1\)</span>
+their magnitudes are <span class="math-inline">\(2(1/8)^k=2^{1-3k}\)</span> and
+<span class="math-inline">\(\tfrac12(1/32)^k=2^{-1-5k}\)</span>, and their common sign is
+<span class="math-inline">\((-1)^{\lfloor k/2\rfloor}\)</span>. Along with the two middle numerators, that&rsquo;s
+all four powers in the boxed formula.</p>
+<h2 id="four-powers-in-two-exponentiations">Four powers in two exponentiations</h2>
+<p>After the shift by <span class="math-inline">\(d\)</span>, that is, multiplying the sum by <span class="math-inline">\(2^d\)</span>,
+the four exponents, in the order we wrote them, are</p>
+<div class="math-display">\[
+(E_1,E_2,E_3,E_4)=(d+1-3k,\ d-1-5k,\ d-1-6k,\ d-4-10k).
+\]</div><p>Call a power <em>active</em> if its exponent is nonnegative. The slowest-decaying exponent
+is <span class="math-inline">\(E_1\)</span>, which stays nonnegative up to <span class="math-inline">\(k=\lfloor(d+1)/3\rfloor\)</span>. That&rsquo;s about <span class="math-inline">\(d/3\)</span> odd
+denominators, and we divide just once for each one. Even the largest modulus
+is only <span class="math-inline">\(2d/3+O(1)\)</span>, compared with about <span class="math-inline">\(d\)</span> for Bellard or
+Huvent, and <span class="math-inline">\(2d\)</span> for the original BBP formula.</p>
+<p>As for the remainders <span class="math-inline">\(r_j=2^{E_j}\bmod N\)</span>, notice that the middle two exponents
+differ by <span class="math-inline">\(k\)</span>. If we already have
+<span class="math-inline">\(r_3\)</span> and <span class="math-inline">\(x=2^k\bmod N\)</span>, then <span class="math-inline">\(r_2\)</span> is just
+<span class="math-inline">\(xr_3\bmod N\)</span>. In fact, we can step from the smallest exponent up to the largest:</p>
+<div class="math-display">\[
+r_4 \;\xrightarrow{\;\times\,8x^4\;}\; r_3
+\;\xrightarrow{\;\times\,x\;}\; r_2
+\;\xrightarrow{\;\times\,4x^2\;}\; r_1
+\pmod N.
+\]</div><p>Start at the smallest active power. We pay for one full exponentiation to
+get it and one to get <span class="math-inline">\(x\)</span>; the rest are a handful of multiplications. Past
+<span class="math-inline">\(k\approx d/5\)</span> only <span class="math-inline">\(E_1\)</span> is active, so don&rsquo;t bother computing <span class="math-inline">\(x\)</span>.<sup id="fnref:2"><a class="footnote-ref" href="https://www.stylewarning.com/posts/index.xml#fn:2">2</a></sup>
+That&rsquo;s two exponentiations for the first <span class="math-inline">\(d/5\)</span> denominators and one for the
+remaining <span class="math-inline">\(d/3-d/5\)</span>, or about <span class="math-inline">\(8d/15\)</span> altogether.</p>
+<h2 id="sharing-work-across-denominators">Sharing work across denominators</h2>
+<p>So far we&rsquo;ve shared exponentiations among terms with the same denominator.
+We can also share them across denominators. We show two ways of doing this.
+The simpler way is to pair
+<span class="math-inline">\(M\)</span> with <span class="math-inline">\(3M\)</span>, which saves a constant fraction of the work and needs
+only a few words of memory. With a sieve, we can go further: split each
+fraction into terms with prime-power denominators, then add up the
+numerators for each such power. A well-implemented sieve uses asymptotically
+more working memory than pairing, but its total running time is asymptotically
+better.</p>
+<h3 id="grouping-by-denominator-pairing">Grouping by denominator pairing</h3>
+<p>So far we&rsquo;ve paid for one division by 13 and another by 39. Call the
+signed sums of their active powers <span class="math-inline">\(A\)</span> and <span class="math-inline">\(B\)</span>. Since 39 is three
+times 13, their combined contribution is</p>
+<div class="math-display">\[
+\frac{A}{13}+\frac{B}{39}=\frac{3A+B}{39}.
+\]</div><p>We only want the fractional part, so we can compute both numerators
+modulo 39, take the remainder of <span class="math-inline">\(3A+B\)</span>, and divide by 39 just once.</p>
+<p>Now consider the step powers. For 13 the index is 6; for 39 it&rsquo;s 19.
+Since <span class="math-inline">\(19=3\cdot6+1\)</span>, once we have <span class="math-inline">\(x=2^6\bmod39\)</span>, we get the step
+for 39 by cubing and doubling: <span class="math-inline">\(2^{19}\equiv2x^3\pmod{39}\)</span>.</p>
+<p>In general, tripling a denominator <span class="math-inline">\(M=2k+1\)</span> changes its index from <span class="math-inline">\(k\)</span>
+to <span class="math-inline">\(3k+1\)</span>. Substitute that index into the four exponents above to get
+the partner&rsquo;s exponents. Now read the active exponents from <em>both</em>
+numerators in increasing order. The common <span class="math-inline">\(d\)</span> cancels in every gap,
+leaving a small multiple of <span class="math-inline">\(k\)</span> plus a constant. We need just two full
+exponentiations modulo <span class="math-inline">\(3M\)</span>: one for the first power in the list and
+one for the step <span class="math-inline">\(2^k\)</span>. Multiplication takes us up the rest of the list.</p>
+<p>We never need to compute the step just for <span class="math-inline">\(3M\)</span>. Its largest exponent,
+<span class="math-inline">\(d-2-9k\)</span>, is smaller than the <em>second</em> exponent for <span class="math-inline">\(M\)</span>, <span class="math-inline">\(d-1-5k\)</span>.
+If <span class="math-inline">\(3M\)</span> has even one active power, <span class="math-inline">\(M\)</span> already has at least two.</p>
+<p>We don&rsquo;t want to pair 39 with 13 and then pair it again with 117. So we
+start pairs only at odd <span class="math-inline">\(M\)</span> not divisible by three. If <span class="math-inline">\(3M\)</span> has an
+active power, we take it with <span class="math-inline">\(M\)</span>; otherwise we process <span class="math-inline">\(M\)</span> alone.
+Odd multiples of nine, like 117, stay unpaired.</p>
+<p>The denominators that no longer need their own turn are precisely the odd
+multiples of three that aren&rsquo;t multiples of nine. That&rsquo;s two out of every
+nine odd denominators, both where we need one exponentiation and where
+we need two. Multiplying the counts above by <span class="math-inline">\(7/9\)</span> gives about <span class="math-inline">\(7d/27\)</span> divisions and
+<span class="math-inline">\(56d/135\)</span> full exponentiations, compared to <span class="math-inline">\(2d/3\)</span> of each for Huvent.</p>
+<h3 id="grouping-by-prime-powers">Grouping by prime powers</h3>
+<p>(<em>Edit 25 Nov 2026: My first implementation of prime-power grouping built large
+sieves and didn&rsquo;t vectorize well. While it did far fewer exponentiations, the
+pairing optimization was still much faster at the offsets I could reasonably
+compute, so I left this section out of the original post. Some discussion
+comments<sup id="fnref:3"><a class="footnote-ref" href="https://www.stylewarning.com/posts/index.xml#fn:3">3</a></sup> prompted me to revisit my implementation and reinstate
+this section.</em>)</p>
+<p>For a fixed digit window at bit offset <span class="math-inline">\(d\)</span>, a segmented sieve can reduce
+the work from <span class="math-inline">\(O(d\log d)\)</span> to <span class="math-inline">\(O(d\log\log d)\)</span> word operations, at the cost
+of <span class="math-inline">\(O(\sqrt d)\)</span> bits of working space instead of <span class="math-inline">\(O(\log d)\)</span>.</p>
+<p>We start with the same boxed formula for <span class="math-inline">\(\pi\)</span>, multiply by <span class="math-inline">\(2^d\)</span>, and
+sum the terms with negative exponents as before. Call that tail <span class="math-inline">\(T_d\)</span>.
+What changes is how we collect the remaining fractions. Take the signed
+numerators <span class="math-inline">\(A\)</span> and <span class="math-inline">\(B\)</span> over 13 and 39. The <span class="math-inline">\(M\)</span>-<span class="math-inline">\(3M\)</span> paired loop puts
+both over 39. The sieve goes the other way: it splits <span class="math-inline">\(1/39\)</span> into
+fractions over 3 and 13.</p>
+<p>For digit extraction we only need the split to hold <em>modulo one</em>: the two
+sides can differ by an integer. Writing <span class="math-inline">\(r/3+s/13\)</span> back over 39, that
+means its numerator <span class="math-inline">\(13r+3s\)</span> must equal 1 modulo 39. Modulo 3, the
+<span class="math-inline">\(3s\)</span> term drops out and we get <span class="math-inline">\(r\equiv1\pmod 3\)</span>. Modulo 13, the
+<span class="math-inline">\(13r\)</span> term drops out and we get <span class="math-inline">\(3s\equiv1\pmod{13}\)</span>, so <span class="math-inline">\(s=9\)</span>
+works. Since 3 and 13 are coprime, the Chinese remainder theorem tells us
+that matching both remainders is enough to match modulo 39.</p>
+<p>Indeed, <span class="math-inline">\(1/3+9/13=40/39\)</span>, exactly one too large. Using <span class="math-inline">\(-4\)</span> instead
+of 9 subtracts that one and gives <span class="math-inline">\(1/39=1/3-4/13\)</span>. Multiply by <span class="math-inline">\(B\)</span>
+and add <span class="math-inline">\(A/13\)</span>, and we get</p>
+<div class="math-display">\[
+\underbrace{\frac{3A+B}{39}}_{\text{paired loop}}
+= \frac{A}{13}+\frac{B}{39}
+= \underbrace{\frac{A-4B}{13}+\frac{B}{3}}_{\text{prime-power grouping}}.
+\]</div><p>So the fraction over 39 contributes <span class="math-inline">\(-4B\)</span> to the numerator over 13.
+Fractions over 65 and 91 also contribute there. To split any <span class="math-inline">\(B/M\)</span>,
+write <span class="math-inline">\(M\)</span> as a product of (coprime) prime powers. For each such factor
+<span class="math-inline">\(q\)</span>, put <span class="math-inline">\(u=M/q\)</span>. When we put <span class="math-inline">\(r/q\)</span> back over <span class="math-inline">\(M\)</span>, its numerator
+becomes <span class="math-inline">\(ur\)</span>. The other fractions in the split all pick up a factor of
+<span class="math-inline">\(q\)</span> in their numerators, so we just need <span class="math-inline">\(ur\equiv B\pmod q\)</span>. Since <span class="math-inline">\(u\)</span> and
+<span class="math-inline">\(q\)</span> are coprime, <span class="math-inline">\(r=Bu^{-1}\bmod q\)</span> is the numerator to add over <span class="math-inline">\(q\)</span>.</p>
+<p>We don&rsquo;t need to evaluate <span class="math-inline">\(A\)</span> and <span class="math-inline">\(B\)</span> before splitting them. Each
+shifted power has the form <span class="math-inline">\(2^{d+b}\)</span>. Modulo an odd prime power <span class="math-inline">\(q\)</span>,
+we can factor out <span class="math-inline">\(2^d\)</span> even when <span class="math-inline">\(b\)</span> is negative, since 2 has an
+inverse. Let <span class="math-inline">\(C_q(d)\)</span> be the sum, modulo <span class="math-inline">\(q\)</span>, of the coefficients left
+after factoring out <span class="math-inline">\(2^d\)</span>. Writing braces for the fractional part, we get</p>
+<div class="math-display">\[
+\{2^d\pi\}
+= \left\{T_d+\sum_q \frac{2^d C_q(d)\bmod q}{q}\right\},
+\]</div><p>where <span class="math-inline">\(q\)</span> runs over the prime powers in the active denominators. One
+computation of <span class="math-inline">\(2^d\bmod 13\)</span> serves every contribution over 13, but to
+get that saving we have to find the contributing multiples and assemble
+their coefficient.</p>
+<h2 id="notes-on-a-high-performance-implementation">Notes on a high-performance implementation</h2>
+<p>Here is how far into <span class="math-inline">\(\pi\)</span> each method gets per expensive arithmetic
+operation, with the offset <span class="math-inline">\(d\)</span> measured in bits:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Formula</th>
+<th style="text-align: right;">Bits per full mod. exp.</th>
+<th style="text-align: right;">Bits per division</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">BBP, term by term</td>
+<td style="text-align: right;">4/4 = 1.00</td>
+<td style="text-align: right;">4/4 = 1.00</td>
+</tr>
+<tr>
+<td style="text-align: left;">Euler, term by term</td>
+<td style="text-align: right;">5/4 = 1.25</td>
+<td style="text-align: right;">5/4 = 1.25</td>
+</tr>
+<tr>
+<td style="text-align: left;">Bellard, term by term</td>
+<td style="text-align: right;">10/7 &#8776; 1.43</td>
+<td style="text-align: right;">10/7 &#8776; 1.43</td>
+</tr>
+<tr>
+<td style="text-align: left;">Huvent, term by term</td>
+<td style="text-align: right;">12/8 = 1.50</td>
+<td style="text-align: right;">12/8 = 1.50</td>
+</tr>
+<tr>
+<td style="text-align: left;">This post (<span class="math-inline">\(M\)</span>-<span class="math-inline">\(3M\)</span>)</td>
+<td style="text-align: right;">135/56 &#8776; 2.41</td>
+<td style="text-align: right;">27/7 &#8776; 3.86</td>
+</tr>
+<tr>
+<td style="text-align: left;">This post (primes)</td>
+<td style="text-align: right;"><span class="math-inline">\(\Theta(\log d)\)</span></td>
+<td style="text-align: right;"><span class="math-inline">\(\Theta(\log d)\)</span></td>
+</tr>
+</tbody>
+</table>
+<p>I implemented the last three methods using AVX-512 IFMA. Here are some
+benchmarks for extracting 12 hex digits on my Ryzen AI Max+ PRO 395, including sieve
+setup for the primes column. Both &ldquo;% faster&rdquo; columns are relative to Huvent.</p>
+<div tabindex="0">
+<table>
+<thead>
+<tr>
+<th style="text-align: right;">Hex digits skipped</th>
+<th style="text-align: right;">Threads</th>
+<th style="text-align: right;">Huvent</th>
+<th style="text-align: right;"><span class="math-inline">\(M\)</span>-<span class="math-inline">\(3M\)</span></th>
+<th style="text-align: right;">% faster</th>
+<th style="text-align: right;">Primes</th>
+<th style="text-align: right;">% faster</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: right;">1,000,000</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">10.9 ms</td>
+<td style="text-align: right;">6.24 ms</td>
+<td style="text-align: right;">+74.8%</td>
+<td style="text-align: right;">4.70 ms</td>
+<td style="text-align: right;">+132.3%</td>
+</tr>
+<tr>
+<td style="text-align: right;">100,000,000</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1.23 s</td>
+<td style="text-align: right;">731 ms</td>
+<td style="text-align: right;">+68.4%</td>
+<td style="text-align: right;">273 ms</td>
+<td style="text-align: right;">+351.1%</td>
+</tr>
+<tr>
+<td style="text-align: right;">1,000,000</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">4.03 ms</td>
+<td style="text-align: right;">3.73 ms</td>
+<td style="text-align: right;">+8.3%</td>
+<td style="text-align: right;">3.76 ms</td>
+<td style="text-align: right;">+7.2%</td>
+</tr>
+<tr>
+<td style="text-align: right;">100,000,000</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">63.0 ms</td>
+<td style="text-align: right;">39.6 ms</td>
+<td style="text-align: right;">+59.1%</td>
+<td style="text-align: right;">16.2 ms</td>
+<td style="text-align: right;">+290.3%</td>
+</tr>
+<tr>
+<td style="text-align: right;">1,000,000,000</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">678 ms</td>
+<td style="text-align: right;">416 ms</td>
+<td style="text-align: right;">+62.8%</td>
+<td style="text-align: right;">119 ms</td>
+<td style="text-align: right;">+468.5%</td>
+</tr>
+<tr>
+<td style="text-align: right;">1,000,000,000,000</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">14m 6s</td>
+<td style="text-align: right;">8m 41s</td>
+<td style="text-align: right;">+62.3%</td>
+<td style="text-align: right;">2m 32s</td>
+<td style="text-align: right;">+456.2%</td>
+</tr>
+</tbody>
+</table>
+</div>
+<h3 id="simd-with-paired-denominators">SIMD with paired denominators</h3>
+<p>Returning to the pair 13 and 39, while 39 is active, I never reduce modulo
+13: changing the numerator for 13 by a multiple of 13 changes its tripled
+contribution by a multiple of 39. So I do all the squaring and multiplying
+modulo 39. Since 39 is odd, I can compute its inverse modulo a power of two
+once and reuse it for every Montgomery multiplication in the pair. I triple
+the numerator for 13, add the one for 39, and convert back from Montgomery
+form just once for the final division.</p>
+<p>There&rsquo;s a nice trick inside each exponentiation, too. Suppose a Montgomery
+reduction leaves <span class="math-inline">\(-14\)</span> modulo 39. Normally I&rsquo;d add 39 to get 25. But if
+I&rsquo;m going to square it next, 14 is just as good: <span class="math-inline">\(14^2\equiv25^2\pmod{39}\)</span>.
+Even if the current exponent bit calls for doubling first, the next square
+still erases the sign. So for all but the last bit, I use vector absolute
+values instead of correcting the sign. On the last bit I do the usual
+reduction, since the numerator needs the actual residue rather than its negative.
+That change made the exponentiation loop about 8% faster on Zen 5.</p>
+<p>Each vector lane handles a different odd modulus. I batch moduli with
+the same set of active powers so that one
+lane doesn&rsquo;t sit idle while another steps through three extra residues.
+The hardware multiplies 52-bit inputs, so the largest modulus matters:
+ours is about <span class="math-inline">\(2d/3\)</span>, compared with <span class="math-inline">\(d\)</span> for Huvent. That lets
+us reach about 50% farther into <span class="math-inline">\(\pi\)</span> before we need wider arithmetic.</p>
+<h3 id="simd-with-prime-powers">SIMD with prime powers</h3>
+<p>Each worker sieves a 32 KiB block of odd numbers at a time. For small
+sieving primes the positions to cross out repeat, so I OR their bit masks
+into the block a word at a time. For the other sieving primes I keep track
+of the next multiple to cross out. If a prime skips whole blocks, I put it
+in a bucket for the next block it hits. That way I don&rsquo;t have to scan the
+whole list of sieving primes for every block. The primes left in the block
+go to the arithmetic loop, one prime <span class="math-inline">\(p\)</span> per vector lane.</p>
+<p>Let <span class="math-inline">\(L\)</span> be the largest active denominator. If <span class="math-inline">\(p&gt;L/17\)</span>, its only
+possible odd cofactors are <span class="math-inline">\(1,3,\ldots,15\)</span>. Primes for which the same
+cofactors occur in each of the four sums share a rational coefficient up
+to a sign. I batch those primes together: eight vectors of eight lanes
+can follow the same exponent bits, each lane reducing modulo its own
+prime. There&rsquo;s no loop over cofactors in this batch. At a billion hex
+digits skipped, about 93% of the primes take this path.</p>
+<p>For the medium-sized primes, each lane keeps a running fraction <span class="math-inline">\(a/b\)</span>
+modulo <span class="math-inline">\(p\)</span>. To add <span class="math-inline">\(v/u\)</span>, it forms <span class="math-inline">\((au+bv)/(bu)\)</span> rather than
+computing an inverse for every <span class="math-inline">\(u\)</span>. It only needs the final denominator&rsquo;s
+inverse, and the squarings for that inverse can be shared with the query
+power. I handle the smallest primes and higher powers like <span class="math-inline">\(13^2\)</span> in
+scalar code.</p>
+<h2 id="a-pedagogical-common-lisp-implementation">A pedagogical Common Lisp implementation</h2>
+<p>This is a pedagogical implementation of the algorithm described in this
+post, including the <span class="math-inline">\(M\)</span>-<span class="math-inline">\(3M\)</span> pairing optimization and the prime-powers
+optimization. The code is otherwise not optimized; a proper implementation
+would be multithreaded and vectorized, including the aforementioned SIMD
+optimizations.</p>
+<p>We start with some basic arithmetic utilities.</p>
+<div class="highlight"><pre tabindex="0"><code class="language-lisp"><span style="display: flex;"><span>(defun odd-primes-through (limit)
+</span></span><span style="display: flex;"><span> (<span style="color: #66d9ef;">let</span> ((marked (<span style="color: #a6e22e;">make-array</span> (<span style="color: #a6e22e;">1+</span> limit) <span style="color: #e6db74;">:element-type</span> <span style="color: #e6db74;">'bit</span>
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:initial-element</span> <span style="color: #ae81ff;">0</span>)))
+</span></span><span style="display: flex;"><span> (loop <span style="color: #e6db74;">:for</span> p <span style="color: #e6db74;">:from</span> <span style="color: #ae81ff;">3</span> <span style="color: #e6db74;">:to</span> limit <span style="color: #e6db74;">:by</span> <span style="color: #ae81ff;">2</span>
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:when</span> (<span style="color: #a6e22e;">zerop</span> (<span style="color: #66d9ef;">bit</span> marked p))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:collect</span> p <span style="color: #e6db74;">:and</span> <span style="color: #e6db74;">:do</span>
+</span></span><span style="display: flex;"><span> (loop <span style="color: #e6db74;">:for</span> m <span style="color: #e6db74;">:from</span> (<span style="color: #a6e22e;">*</span> p p) <span style="color: #e6db74;">:to</span> limit <span style="color: #e6db74;">:by</span> (<span style="color: #a6e22e;">*</span> <span style="color: #ae81ff;">2</span> p)
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:do</span> (setf (<span style="color: #66d9ef;">bit</span> marked m) <span style="color: #ae81ff;">1</span>)))))
+</span></span><span style="display: flex;"><span>
+</span></span><span style="display: flex;"><span>(defun pow2-mod (e q)
+</span></span><span style="display: flex;"><span> (loop <span style="color: #e6db74;">:with</span> r <span style="color: #e6db74;">:=</span> <span style="color: #ae81ff;">1</span>
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:for</span> n <span style="color: #e6db74;">:=</span> (<span style="color: #a6e22e;">abs</span> e) <span style="color: #e6db74;">:then</span> (<span style="color: #a6e22e;">ash</span> n <span style="color: #ae81ff;">-1</span>)
+</span></span><span style="display: flex;"><span> <span style="color: #75715e;">;; For odd q, (q+1)/2 is the inverse of 2.</span>
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:for</span> base <span style="color: #e6db74;">:=</span> (<span style="color: #66d9ef;">if</span> (<span style="color: #a6e22e;">minusp</span> e) (<span style="color: #a6e22e;">/</span> (<span style="color: #a6e22e;">1+</span> q) <span style="color: #ae81ff;">2</span>) <span style="color: #ae81ff;">2</span>)
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:then</span> (<span style="color: #a6e22e;">mod</span> (<span style="color: #a6e22e;">*</span> base base) q)
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:while</span> (<span style="color: #a6e22e;">plusp</span> n)
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:when</span> (<span style="color: #a6e22e;">oddp</span> n) <span style="color: #e6db74;">:do</span> (setf r (<span style="color: #a6e22e;">mod</span> (<span style="color: #a6e22e;">*</span> r base) q))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:finally</span> (return r)))
+</span></span><span style="display: flex;"><span>
+</span></span><span style="display: flex;"><span>(defun inverse-mod (u q)
+</span></span><span style="display: flex;"><span> <span style="color: #75715e;">;; Euclid's algorithm, tracking a = x*u and b = y*u modulo q.</span>
+</span></span><span style="display: flex;"><span> (loop <span style="color: #e6db74;">:with</span> a <span style="color: #e6db74;">:=</span> q <span style="color: #e6db74;">:and</span> b <span style="color: #e6db74;">:=</span> (<span style="color: #a6e22e;">mod</span> u q)
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:with</span> x <span style="color: #e6db74;">:=</span> <span style="color: #ae81ff;">0</span> <span style="color: #e6db74;">:and</span> y <span style="color: #e6db74;">:=</span> <span style="color: #ae81ff;">1</span>
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:until</span> (<span style="color: #a6e22e;">zerop</span> b)
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:do</span> (multiple-value-bind (quotient remainder) (<span style="color: #a6e22e;">floor</span> a b)
+</span></span><span style="display: flex;"><span> (psetf a b
+</span></span><span style="display: flex;"><span> b remainder
+</span></span><span style="display: flex;"><span> x y
+</span></span><span style="display: flex;"><span> y (<span style="color: #a6e22e;">-</span> x (<span style="color: #a6e22e;">*</span> quotient y))))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:finally</span> (assert (<span style="color: #a6e22e;">=</span> a <span style="color: #ae81ff;">1</span>))
+</span></span><span style="display: flex;"><span> (return (<span style="color: #a6e22e;">mod</span> x q))))
+</span></span></code></pre></div><p>Each triple below describes one power in the boxed formula: its exponent
+is <code>shift - slope*k</code>, and its sign flips every <code>run</code> terms.</p>
+<div class="highlight"><pre tabindex="0"><code class="language-lisp"><span style="display: flex;"><span><span style="color: #75715e;">;; Numerator terms from the boxed formula.</span>
+</span></span><span style="display: flex;"><span><span style="color: #75715e;">;;</span>
+</span></span><span style="display: flex;"><span><span style="color: #75715e;">;; Each (shift slope run) describes one of the four powers over 2*k + 1.</span>
+</span></span><span style="display: flex;"><span><span style="color: #75715e;">;; Its exponent is shift - slope*k; its sign starts positive and flips</span>
+</span></span><span style="display: flex;"><span><span style="color: #75715e;">;; every run terms. For example, (1 3 2) gives 2^(1 - 3*k) with signs</span>
+</span></span><span style="display: flex;"><span><span style="color: #75715e;">;; +,+,-,-,+,+,-,-,... starting at k = 0.</span>
+</span></span><span style="display: flex;"><span>(defvar *pi-numerator-terms*
+</span></span><span style="display: flex;"><span> <span style="color: #f92672;">'</span>(( <span style="color: #ae81ff;">1</span> <span style="color: #ae81ff;">3</span> <span style="color: #ae81ff;">2</span>)
+</span></span><span style="display: flex;"><span> (<span style="color: #ae81ff;">-1</span> <span style="color: #ae81ff;">5</span> <span style="color: #ae81ff;">2</span>)
+</span></span><span style="display: flex;"><span> (<span style="color: #ae81ff;">-1</span> <span style="color: #ae81ff;">6</span> <span style="color: #ae81ff;">1</span>)
+</span></span><span style="display: flex;"><span> (<span style="color: #ae81ff;">-4</span> <span style="color: #ae81ff;">10</span> <span style="color: #ae81ff;">1</span>)))
+</span></span><span style="display: flex;"><span>
+</span></span><span style="display: flex;"><span>(defun term-sign (k run)
+</span></span><span style="display: flex;"><span> (<span style="color: #66d9ef;">if</span> (<span style="color: #a6e22e;">evenp</span> (<span style="color: #a6e22e;">floor</span> k run)) <span style="color: #ae81ff;">1</span> <span style="color: #ae81ff;">-1</span>))
+</span></span><span style="display: flex;"><span>
+</span></span><span style="display: flex;"><span>(defun last-head-denominator (d)
+</span></span><span style="display: flex;"><span> (<span style="color: #a6e22e;">1+</span> (<span style="color: #a6e22e;">*</span> <span style="color: #ae81ff;">2</span> (<span style="color: #a6e22e;">floor</span> (<span style="color: #a6e22e;">1+</span> d) <span style="color: #ae81ff;">3</span>))))
+</span></span></code></pre></div><p>Next, we implement the <code>paired-head</code> function, which calculates the head
+using the <span class="math-inline">\(M\)</span>-<span class="math-inline">\(3M\)</span> optimization.
+For <span class="math-inline">\(M=2k+1\)</span>, <code>active-powers</code> builds a short list of triples <code>(s b w)</code>,
+each representing <span class="math-inline">\(w\,2^{d+b-sk}\)</span>. If we pair <span class="math-inline">\(M\)</span> with <span class="math-inline">\(3M\)</span>, the
+terms for <span class="math-inline">\(M\)</span> get a weight of three. The partner&rsquo;s index is <span class="math-inline">\(3k+1\)</span>,
+so its exponent becomes <span class="math-inline">\(d+(\text{shift}-\text{slope})-3\,\text{slope}\,k\)</span>.
+Now both sets of powers are written in terms of the same <span class="math-inline">\(k\)</span>.</p>
+<div class="highlight"><pre tabindex="0"><code class="language-lisp"><span style="display: flex;"><span>(defun active-powers (d k pairedp)
+</span></span><span style="display: flex;"><span> (<span style="color: #66d9ef;">let</span> ((terms <span style="color: #66d9ef;">nil</span>))
+</span></span><span style="display: flex;"><span> (<span style="color: #66d9ef;">flet</span> ((add-power (s b w)
+</span></span><span style="display: flex;"><span> (when (<span style="color: #a6e22e;">&gt;=</span> (<span style="color: #a6e22e;">+</span> d b) (<span style="color: #a6e22e;">*</span> s k))
+</span></span><span style="display: flex;"><span> (push (<span style="color: #a6e22e;">list</span> s b w) terms))))
+</span></span><span style="display: flex;"><span> (loop <span style="color: #e6db74;">:for</span> (shift slope run) <span style="color: #e6db74;">:in</span> *pi-numerator-terms*
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:do</span> (add-power slope shift (<span style="color: #a6e22e;">*</span> (<span style="color: #66d9ef;">if</span> pairedp <span style="color: #ae81ff;">3</span> <span style="color: #ae81ff;">1</span>) (term-sign k run)))
+</span></span><span style="display: flex;"><span> (when pairedp
+</span></span><span style="display: flex;"><span> (add-power (<span style="color: #a6e22e;">*</span> <span style="color: #ae81ff;">3</span> slope) (<span style="color: #a6e22e;">-</span> shift slope)
+</span></span><span style="display: flex;"><span> (term-sign (<span style="color: #a6e22e;">1+</span> (<span style="color: #a6e22e;">*</span> <span style="color: #ae81ff;">3</span> k)) run)))))
+</span></span><span style="display: flex;"><span> <span style="color: #75715e;">;; For these terms, descending slope gives ascending exponent.</span>
+</span></span><span style="display: flex;"><span> (<span style="color: #a6e22e;">sort</span> terms <span style="color: #a6e22e;">#'&gt;</span> <span style="color: #e6db74;">:key</span> <span style="color: #a6e22e;">#'first</span>)))
+</span></span><span style="display: flex;"><span>
+</span></span><span style="display: flex;"><span>(defun paired-fraction (d m pairedp)
+</span></span><span style="display: flex;"><span> (<span style="color: #66d9ef;">let</span> ((k (<span style="color: #a6e22e;">floor</span> m <span style="color: #ae81ff;">2</span>))
+</span></span><span style="display: flex;"><span> (q (<span style="color: #66d9ef;">if</span> pairedp (<span style="color: #a6e22e;">*</span> <span style="color: #ae81ff;">3</span> m) m)))
+</span></span><span style="display: flex;"><span> (destructuring-bind ((s b w) <span style="color: #66d9ef;">&amp;rest</span> more) (active-powers d k pairedp)
+</span></span><span style="display: flex;"><span> (loop <span style="color: #e6db74;">:with</span> r <span style="color: #e6db74;">:=</span> (pow2-mod (<span style="color: #a6e22e;">-</span> (<span style="color: #a6e22e;">+</span> d b) (<span style="color: #a6e22e;">*</span> s k)) q)
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:with</span> total <span style="color: #e6db74;">:=</span> (<span style="color: #a6e22e;">*</span> w r)
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:with</span> x <span style="color: #e6db74;">:=</span> (when more (pow2-mod k q))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:for</span> (next-s next-b weight) <span style="color: #e6db74;">:in</span> more
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:for</span> factor <span style="color: #e6db74;">:=</span> (<span style="color: #a6e22e;">ash</span> (<span style="color: #a6e22e;">expt</span> x (<span style="color: #a6e22e;">-</span> s next-s)) (<span style="color: #a6e22e;">-</span> next-b b))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:do</span> (setf r (<span style="color: #a6e22e;">mod</span> (<span style="color: #a6e22e;">*</span> r factor) q)
+</span></span><span style="display: flex;"><span> s next-s
+</span></span><span style="display: flex;"><span> b next-b)
+</span></span><span style="display: flex;"><span> (incf total (<span style="color: #a6e22e;">*</span> weight r))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:finally</span> (return (<span style="color: #a6e22e;">/</span> (<span style="color: #a6e22e;">mod</span> total q) q))))))
+</span></span><span style="display: flex;"><span>
+</span></span><span style="display: flex;"><span>(defun paired-head (d)
+</span></span><span style="display: flex;"><span> (loop <span style="color: #e6db74;">:with</span> limit <span style="color: #e6db74;">:=</span> (last-head-denominator d)
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:for</span> m <span style="color: #e6db74;">:from</span> <span style="color: #ae81ff;">1</span> <span style="color: #e6db74;">:to</span> limit <span style="color: #e6db74;">:by</span> <span style="color: #ae81ff;">2</span>
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:for</span> coprimep <span style="color: #e6db74;">:=</span> (<span style="color: #a6e22e;">not</span> (<span style="color: #a6e22e;">zerop</span> (<span style="color: #a6e22e;">mod</span> m <span style="color: #ae81ff;">3</span>)))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:when</span> (or coprimep (<span style="color: #a6e22e;">zerop</span> (<span style="color: #a6e22e;">mod</span> m <span style="color: #ae81ff;">9</span>)))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:sum</span> (paired-fraction d m (and coprimep (<span style="color: #a6e22e;">&lt;=</span> (<span style="color: #a6e22e;">*</span> <span style="color: #ae81ff;">3</span> m) limit)))))
+</span></span></code></pre></div><p>The <code>factor</code> in that loop is just the step from one exponent to the next:
+<span class="math-inline">\(x^{s-s'}2^{b'-b}\)</span>, where <span class="math-inline">\(x=2^k\bmod q\)</span>. If only one power is active,
+we never compute <span class="math-inline">\(x\)</span>. If both 13 and 39 are active, the entire loop runs
+modulo 39 and ends with one division. <code>paired-head</code> then skips 39 when it
+reaches it; 9, on the other hand, is processed on its own.</p>
+<p>Next, we implement the <code>prime-head</code> function, which calculates the head
+using the prime-powers optimization.
+For a particular prime power <span class="math-inline">\(q=p^e\)</span>, visit the denominators <span class="math-inline">\(qu\)</span> for
+<span class="math-inline">\(u=1,3,5,\ldots\)</span>, skipping multiples of <span class="math-inline">\(p\)</span>. For instance,
+<span class="math-inline">\(39=13\cdot3\)</span> belongs in the group for 13, but <span class="math-inline">\(169=13\cdot13\)</span> belongs
+in the group for 169 instead. As <span class="math-inline">\(u\)</span> advances by two, <span class="math-inline">\(k=(qu-1)/2\)</span>
+advances by <span class="math-inline">\(q\)</span>. That&rsquo;s why we can update the unshifted power <code>weight</code>
+by a multiplication each time.</p>
+<div class="highlight"><pre tabindex="0"><code class="language-lisp"><span style="display: flex;"><span>(defun group-coefficient (d p q)
+</span></span><span style="display: flex;"><span> (loop <span style="color: #e6db74;">:with</span> first-k <span style="color: #e6db74;">:=</span> (<span style="color: #a6e22e;">floor</span> q <span style="color: #ae81ff;">2</span>)
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:for</span> (shift slope run) <span style="color: #e6db74;">:in</span> *pi-numerator-terms*
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:for</span> last-k <span style="color: #e6db74;">:=</span> (<span style="color: #a6e22e;">floor</span> (<span style="color: #a6e22e;">+</span> d shift) slope)
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:when</span> (<span style="color: #a6e22e;">&lt;=</span> first-k last-k)
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:sum</span> (loop <span style="color: #e6db74;">:with</span> <span style="color: #a6e22e;">count</span> <span style="color: #e6db74;">:=</span> (<span style="color: #a6e22e;">1+</span> (<span style="color: #a6e22e;">floor</span> (<span style="color: #a6e22e;">-</span> last-k first-k) q))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:with</span> weight-period <span style="color: #e6db74;">:=</span> (<span style="color: #a6e22e;">lcm</span> (<span style="color: #a6e22e;">*</span> <span style="color: #ae81ff;">2</span> run)
+</span></span><span style="display: flex;"><span> (<span style="color: #a6e22e;">/</span> (<span style="color: #a6e22e;">1-</span> p) (<span style="color: #a6e22e;">gcd</span> slope (<span style="color: #a6e22e;">1-</span> p))))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:with</span> jump <span style="color: #e6db74;">:=</span> (pow2-mod (<span style="color: #a6e22e;">-</span> (<span style="color: #a6e22e;">*</span> slope q)) q)
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:for</span> k <span style="color: #e6db74;">:from</span> first-k <span style="color: #e6db74;">:by</span> q
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:for</span> u <span style="color: #e6db74;">:from</span> <span style="color: #ae81ff;">1</span> <span style="color: #e6db74;">:by</span> <span style="color: #ae81ff;">2</span>
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:for</span> weight <span style="color: #e6db74;">:=</span> (pow2-mod (<span style="color: #a6e22e;">-</span> shift (<span style="color: #a6e22e;">*</span> slope first-k)) q)
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:then</span> (<span style="color: #a6e22e;">mod</span> (<span style="color: #a6e22e;">*</span> weight jump) q)
+</span></span><span style="display: flex;"><span> <span style="color: #75715e;">;; Over q weight periods, opposite cofactors'</span>
+</span></span><span style="display: flex;"><span> <span style="color: #75715e;">;; inverses cancel modulo q.</span>
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:repeat</span> (<span style="color: #a6e22e;">mod</span> <span style="color: #a6e22e;">count</span> (<span style="color: #a6e22e;">*</span> q weight-period))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:unless</span> (<span style="color: #a6e22e;">zerop</span> (<span style="color: #a6e22e;">mod</span> u p))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:sum</span> (<span style="color: #a6e22e;">*</span> (term-sign k run) weight (inverse-mod u q)))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:into</span> c
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:finally</span> (return (<span style="color: #a6e22e;">mod</span> c q))))
+</span></span><span style="display: flex;"><span>
+</span></span><span style="display: flex;"><span>(defun prime-head (d)
+</span></span><span style="display: flex;"><span> (<span style="color: #66d9ef;">let</span> ((limit (last-head-denominator d)))
+</span></span><span style="display: flex;"><span> (loop <span style="color: #e6db74;">:for</span> p <span style="color: #e6db74;">:in</span> (odd-primes-through limit)
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:sum</span> (loop <span style="color: #e6db74;">:for</span> q <span style="color: #e6db74;">:=</span> p <span style="color: #e6db74;">:then</span> (<span style="color: #a6e22e;">*</span> q p) <span style="color: #e6db74;">:while</span> (<span style="color: #a6e22e;">&lt;=</span> q limit)
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:sum</span> (<span style="color: #a6e22e;">/</span> (<span style="color: #a6e22e;">mod</span> (<span style="color: #a6e22e;">*</span> (pow2-mod d q)
+</span></span><span style="display: flex;"><span> (group-coefficient d p q))
+</span></span><span style="display: flex;"><span> q)
+</span></span><span style="display: flex;"><span> q)))))
+</span></span></code></pre></div><p><code>prime-head</code> computes <span class="math-inline">\(2^d\bmod q\)</span> once per group. This version of
+<code>group-coefficient</code> also uses modular powers to initialize <code>weight</code> and
+<code>jump</code>, but not for every multiple of <span class="math-inline">\(q\)</span>. The denominator 1 needs no
+group: its active terms are integers.</p>
+<p>Finally, we implement the tail, which is the same regardless of optimization.
+If we stop a family when its exponent drops below
+<span class="math-inline">\(-B\)</span>, the first omitted term has magnitude at most <span class="math-inline">\(2^{-B-1}\)</span> and
+each following term is at most one eighth as large. So <span class="math-inline">\(4\cdot2^{-B}\)</span>
+bounds the total error from all four tails. If that could change the
+last hex digit, we take a few more terms.</p>
+<div class="highlight"><pre tabindex="0"><code class="language-lisp"><span style="display: flex;"><span>(defun tail-sum (d bits)
+</span></span><span style="display: flex;"><span> (loop <span style="color: #e6db74;">:for</span> (shift slope run) <span style="color: #e6db74;">:in</span> *pi-numerator-terms*
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:for</span> first-k <span style="color: #e6db74;">:=</span> (<span style="color: #a6e22e;">max</span> <span style="color: #ae81ff;">0</span> (<span style="color: #a6e22e;">1+</span> (<span style="color: #a6e22e;">floor</span> (<span style="color: #a6e22e;">+</span> d shift) slope)))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:sum</span> (loop <span style="color: #e6db74;">:for</span> k <span style="color: #e6db74;">:from</span> first-k
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:for</span> e <span style="color: #e6db74;">:=</span> (<span style="color: #a6e22e;">-</span> (<span style="color: #a6e22e;">+</span> d shift) (<span style="color: #a6e22e;">*</span> slope k))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:while</span> (<span style="color: #a6e22e;">&gt;=</span> e (<span style="color: #a6e22e;">-</span> bits))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:sum</span> (<span style="color: #a6e22e;">/</span> (<span style="color: #a6e22e;">*</span> (term-sign k run) (<span style="color: #a6e22e;">expt</span> <span style="color: #ae81ff;">2</span> e)) (<span style="color: #a6e22e;">1+</span> (<span style="color: #a6e22e;">*</span> <span style="color: #ae81ff;">2</span> k))))))
+</span></span><span style="display: flex;"><span>
+</span></span><span style="display: flex;"><span>(defun pi-hex-digits (skip <span style="color: #66d9ef;">&amp;key</span> (width <span style="color: #ae81ff;">12</span>) (head <span style="color: #a6e22e;">#'</span>prime-head))
+</span></span><span style="display: flex;"><span> (check-type skip (<span style="color: #a6e22e;">integer</span> <span style="color: #ae81ff;">0</span> <span style="color: #a6e22e;">*</span>))
+</span></span><span style="display: flex;"><span> (check-type width (<span style="color: #a6e22e;">integer</span> <span style="color: #ae81ff;">1</span> <span style="color: #a6e22e;">*</span>))
+</span></span><span style="display: flex;"><span> (<span style="color: #66d9ef;">let*</span> ((d (<span style="color: #a6e22e;">*</span> <span style="color: #ae81ff;">4</span> skip))
+</span></span><span style="display: flex;"><span> (scale (<span style="color: #a6e22e;">expt</span> <span style="color: #ae81ff;">16</span> width))
+</span></span><span style="display: flex;"><span> (h (<span style="color: #a6e22e;">funcall</span> head d)))
+</span></span><span style="display: flex;"><span> (loop <span style="color: #e6db74;">:for</span> bits <span style="color: #e6db74;">:from</span> (<span style="color: #a6e22e;">+</span> (<span style="color: #a6e22e;">*</span> <span style="color: #ae81ff;">4</span> width) <span style="color: #ae81ff;">8</span>) <span style="color: #e6db74;">:by</span> <span style="color: #ae81ff;">16</span>
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:for</span> value <span style="color: #e6db74;">:=</span> (<span style="color: #a6e22e;">+</span> h (tail-sum d bits))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:for</span> radius <span style="color: #e6db74;">:=</span> (<span style="color: #a6e22e;">*</span> <span style="color: #ae81ff;">4</span> (<span style="color: #a6e22e;">expt</span> <span style="color: #ae81ff;">2</span> (<span style="color: #a6e22e;">-</span> bits)))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:for</span> lo <span style="color: #e6db74;">:=</span> (<span style="color: #a6e22e;">floor</span> (<span style="color: #a6e22e;">*</span> scale (<span style="color: #a6e22e;">-</span> value radius)))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:for</span> hi <span style="color: #e6db74;">:=</span> (<span style="color: #a6e22e;">floor</span> (<span style="color: #a6e22e;">*</span> scale (<span style="color: #a6e22e;">+</span> value radius)))
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:when</span> (<span style="color: #a6e22e;">=</span> lo hi)
+</span></span><span style="display: flex;"><span> <span style="color: #e6db74;">:return</span> (<span style="color: #a6e22e;">format</span> <span style="color: #66d9ef;">nil</span> <span style="color: #e6db74;">"~v,'0X"</span> width (<span style="color: #a6e22e;">mod</span> lo scale)))))
+</span></span></code></pre></div><p><code>skip</code> counts hex digits <em>after the point</em>, not bits. <code>:width</code> defaults to
+12 digits and <code>:head</code> defaults to <code>#'prime-head</code>. Use <code>:head #'paired-head</code>
+to select pairing:</p>
+<div class="highlight"><pre tabindex="0"><code class="language-text"><span style="display: flex;"><span>CL-USER&gt; (pi-hex-digits 100 :width 8 :head #'prime-head)
+</span></span><span style="display: flex;"><span>"29B7C97C"
+</span></span><span style="display: flex;"><span>CL-USER&gt; (pi-hex-digits 100 :width 8 :head #'paired-head)
+</span></span><span style="display: flex;"><span>"29B7C97C"
+</span></span></code></pre></div><div class="footnotes">
+<hr />
+<ol>
+<li id="fn:1">
+<p>Craig-Wood&rsquo;s <a href="https://github.com/ncw/euler_bbp/blob/775f95fc7901f184bcdf14673dec51dd81b034e8/euler_bbp.go#L131-L160">implementation</a>
+evaluates 21 fractions separately for every 30 bits of offset.&#160;<a class="footnote-backref" href="https://www.stylewarning.com/posts/index.xml#fnref:1">&#x21a9;&#xfe0e;</a></p>
+</li>
+<li id="fn:2">
+<p>There&rsquo;s a way to thin out the far end of the loop even more.
+At <span class="math-inline">\(j=4m+3\)</span>, the real and imaginary parts of <span class="math-inline">\((1+i)^j\)</span> are opposites.
+Add the real part of each logarithm and the two slow powers cancel for
+<span class="math-inline">\(N\equiv3\pmod4\)</span>. We still have to subtract the real logarithms we
+added, using series for <span class="math-inline">\(\log(1+2^{-2})\)</span>, <span class="math-inline">\(\log(1+2^{-3})\)</span>, and
+<span class="math-inline">\(\log(1-2^{-4})\)</span>. That leaves half as many moduli above <span class="math-inline">\(d/2\)</span>, at
+the cost of more streams of powers to juggle below it.&#160;<a class="footnote-backref" href="https://www.stylewarning.com/posts/index.xml#fnref:2">&#x21a9;&#xfe0e;</a></p>
+</li>
+<li id="fn:3">
+<p>Thanks to Doug Coleman and Prajay Basu for sharing their explorations
+of this algorithm.&#160;<a class="footnote-backref" href="https://www.stylewarning.com/posts/index.xml#fnref:3">&#x21a9;&#xfe0e;</a></p>
+</li>
+</ol>
+</div>

@@ -1,0 +1,150 @@
+<style>
+  h1, sup {
+      font-family: sans-serif;
+  }
+  code {
+      font-family: monospace, monospace;
+      font-size: medium;
+      color: DarkGreen;
+      background-color: BlanchedAlmond;
+      border:1px solid BurlyWood;
+      /* https://htmlcolorcodes.com/color-names/ */
+  }
+  p, a, ul {
+      font-family: sans-serif;
+      font-size: medium;
+  }
+  hr {
+      margin-left: 0%;
+      width: 10%;
+  }
+</style>
+
+
+<p>A Tags List is an alternative to the Agenda that the user can
+configure with <code>org-agenda-custom-commands</code>.  The list
+shows subheadings that have a certain tag.  You can edit these list
+items with the same commands used for the item on the standard Agenda
+View.  For example, you can invoke <code>org-agenda-todo</code> (bound
+to t) while on a tag list item to change its TODO state.  However, the
+display doesn't always reflect the action that was performed. That can
+mislead the user into thinking the command had no effect.</p>
+
+<p>For example, you can change an item's TODO state to DONE.  When you
+do that for an Agenda item, usually Org Agenda removes the item from
+the Agenda.  However, that doesn't happen to an item on a Tags List.
+The TODO keyword changes to DONE, but the item remains visible.
+However, if it's a recurring task, the state will remain at "TODO" as
+if nothing happened.  That's because Org reverts the state back to
+TODO after advancing the date in accordance with the repeater.</p>
+
+<p>The lack of visual feedback can lead the user to invoke the command
+  a second time.  Then the item's deadline (or schedule) will be
+  advanced more than once, skipping the next reminder.</p>
+
+<p>Here's a real world example.  Suppose the TODO item is a reminder
+to pay the rent.  It's set up with a +1m repeater so that it shows up
+monthly.  The user pays the rent and marks it done.  The deadline
+advances to the next month, which is fine.  But nothing changes on the
+Tags List -- the TODO item is still there.  Then the user becomes
+distracted<sup>1</sup> and forgets that "Pay the Rent" was marked
+DONE, and so the user marks it DONE again.  The deadline
+advances <em>another</em> month, so the reminder for next month's rent
+never appears.</p>
+
+<p>A slightly better approach is to filter the Agenda View with
+<code>org-agenda-tag-filter-preset</code> to avoid generating a Tags List.
+But I found it tricky to use.  I couldn't figure out how to use
+Customize to include it in one of my <code>org-agenda-custom-commands</code>.
+Instead I edited my init file to change the custom command
+from:</p>
+
+<!--
+#+begin_src emacs-lisp
+  ;; Dangerous!
+  ("Bm" "Bills for the Month (Recurring)" agenda "Bills"
+   ((org-agenda-span 'month) (org-agenda-files '("~/bills.org"))))
+#+end_src
+
+<p>...to:</p>
+
+#+begin_src emacs-lisp
+  ;; Less Dangerous
+  ("Bm" "Bills for the Month (Recurring)" agenda ""
+   ((org-agenda-tag-filter-preset '("+bills") nil)))
+#+end_src
+-->
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #b22222;">;; </span><span style="color: #b22222;">Dangerous!</span>
+(<span style="color: #8b2252;">"Bm"</span> <span style="color: #8b2252;">"Bills for the Month (Recurring)"</span> agenda <span style="color: #8b2252;">"Bills"</span>
+ ((org-agenda-span 'month) (org-agenda-files '(<span style="color: #8b2252;">"~/bills.org"</span>))))
+</pre>
+</div>
+<p>
+&#x2026;to:
+</p>
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #b22222;">;; </span><span style="color: #b22222;">Less Dangerous</span>
+(<span style="color: #8b2252;">"Bm"</span> <span style="color: #8b2252;">"Bills for the Month (Recurring)"</span> agenda <span style="color: #8b2252;">""</span>
+ ((org-agenda-tag-filter-preset '(<span style="color: #8b2252;">"+bills"</span>) nil)))
+</pre>
+</div>
+
+<p>This is a better approach because when marked DONE, an item's TODO
+status changes to DONE even if it had a repeater, so the user has a
+clear indication of its status.  Unfortunately, this isn't ideal
+because the date of the deadline doesn't advance according to the
+repeater; it's necessary to edit the org file manually to change DONE
+to TODO and then mark it DONE using <code>org-todo</code><sup>2</sup> (which enacts
+  the repeater).</p>
+
+<p>If there were such a thing as <code>org-agenda-todo-before-hook</code>, I'd add a
+call to <code>org-agenda-check-type</code> and abort if it returned anything other
+  than <code>agenda</code>.</p>
+
+<p>Another approach is to disable <code>org-agenda-todo</code>.  I tried it.  It
+  works, but it's annoying.</p>
+
+<p>My eventual solution was to modify <code>org-agenda-todo</code> in
+  <code>org-agenda.el</code><sup>3</sup> so that it aborts unless the
+  item is an agenda item.  The only required change was adding
+  <code>(org-agenda-check-type nil 'agenda)</code> to the begining of the
+  function.  Now when I invoke <code>org-agenda-todo</code> on an item in a Tags
+  List, Emacs responds with "Not allowed in `tags'-type agenda buffer
+  or component."  Perfect!</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(<span style="color: #a020f0;">defun</span> <span style="color: #0000ff;">org-agenda-todo</span> (<span style="color: #228b22;">&amp;optional</span> arg)
+  <span style="color: #8b2252;">"Cycle TODO state of line at point, also in Org file.</span>
+<span style="color: #8b2252;">This changes the line at point, all other lines in the agenda referring to</span>
+<span style="color: #8b2252;">the same tree node, and the headline of the tree node in the Org file."</span>
+  (<span style="color: #a020f0;">interactive</span> <span style="color: #8b2252;">"P"</span>)
+  (org-agenda-check-no-diary)
+  (org-agenda-check-type t 'agenda) <span style="color: #b22222;">;; </span><span style="color: #b22222;">add this!</span>
+  (<span style="color: #a020f0;">org-agenda-maybe-loop</span>
+   #'org-agenda-todo arg nil nil
+   (<span style="color: #a020f0;">let*</span> ((col (current-column))
+</pre>
+</div>
+
+<p>Although this is only a one-line change, it's a good example of why
+  I appreciate Free and Open Source Software (FOSS).  Users have the
+  freedom to choose how it operates!  In a sense, we're all owners and
+  collaborators.  And even if you're not able to make the change on
+  your own, you're part of a supportive community that will help
+  you.</p>
+
+<p>Is there something that irks you about Emacs?  Have you asked for help
+  on how to change it?  Let's do that now!</p>
+
+<hr />
+
+<p><sup>1</sup> The hypothetical user is me.</p>
+
+<p><sup>2</sup> <code>org-todo</code> operates within org
+  files; <code>org-agenda-todo</code> works from within the Agenda.</p>
+
+<p><sup>3</sup> When modifying an Emacs source file, save a backup of
+the original and rename the corresponding .elc file.  Otherwise Emacs
+will continue loading the compiled version, making it appear that your
+changes had no effect. Recompile the modified source if desired.</p>

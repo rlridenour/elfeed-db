@@ -1,0 +1,88 @@
+<p><code>rab-ol-info</code> is an opinionated micropackage to extend the behavior of Org
+links to info nodes.</p>
+<div class="callout callout-info" role="note">
+  <div class="callout-title">Info</div>
+  I wrote this for <a href="https://ox-hugo.scripter.co/"><code>ox-hugo</code></a>, which turns out to have its own exporter.
+I&rsquo;ve extended that <a href="https://git.rossabaker.com/forks/ox-hugo/commit/302200bb56f6f0a814fdc314cd8bd8e440cbf387">here</a>.
+</div>
+<h2 id="dependencies">
+  Dependencies
+  <a class="heading-anchor" href="#dependencies">#</a>
+</h2>
+<div class="code-snippet"><p class="license">GPL-3.0-only</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-emacs-lisp" data-lang="emacs-lisp"><span class="line"><span class="cl"><span class="p">(</span><span class="nb">require</span> <span class="ss">&#39;ol-info</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl"><span class="p">(</span><span class="nb">declare-function</span> <span class="nv">Info-find-node</span> <span class="s">&#34;info&#34;</span>
+</span></span><span class="line"><span class="cl">                  <span class="p">(</span><span class="nv">filename</span> <span class="nv">nodename</span> <span class="kp">&amp;optional</span> <span class="nv">no-going-back</span> <span class="nv">strict-case</span><span class="p">))</span>
+</span></span><span class="line"><span class="cl"><span class="p">(</span><span class="nb">defvar</span> <span class="nv">Info-current-node</span><span class="p">)</span>
+</span></span></code></pre></div></div>
+<h2 id="page-per-node">
+  Page per node
+  <a class="heading-anchor" href="#page-per-node">#</a>
+</h2>
+<p>Org is capable of exporting <code>info:</code> links via <code>org-info-export</code>, but
+it always goes to the full manual.  Most info manuals publish a
+page-per-node format in addition to the single file.</p>
+<div class="code-snippet"><p class="license">GPL-3.0-only</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-emacs-lisp" data-lang="emacs-lisp"><span class="line"><span class="cl"><span class="p">(</span><span class="nb">defun</span> <span class="nv">rab-ol-info-map-html-url</span> <span class="p">(</span><span class="nv">filename</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">  <span class="s">&#34;Return URL or HTML file associated to page-per-node Info FILENAME.
+</span></span></span><span class="line"><span class="cl"><span class="s">Like </span><span class="ss">`org-info-map-html-url&#39;</span><span class="s">, but returns the URL of the manual with
+</span></span></span><span class="line"><span class="cl"><span class="s">one page per node.&#34;</span>
+</span></span><span class="line"><span class="cl">  <span class="p">(</span><span class="nb">cond</span> <span class="p">((</span><span class="nf">member</span> <span class="nv">filename</span> <span class="nv">org-info-emacs-documents</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">         <span class="p">(</span><span class="nf">format</span> <span class="s">&#34;https://www.gnu.org/software/emacs/manual/html_node/%s/&#34;</span>
+</span></span><span class="line"><span class="cl">                 <span class="nv">filename</span><span class="p">))</span>
+</span></span><span class="line"><span class="cl">        <span class="p">((</span><span class="nf">equal</span> <span class="s">&#34;libc&#34;</span> <span class="nv">filename</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">         <span class="s">&#34;https://sourceware.org/glibc/manual/latest/html_node/&#34;</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">        <span class="p">((</span><span class="nf">equal</span> <span class="s">&#34;make&#34;</span> <span class="nv">filename</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">         <span class="s">&#34;https://www.gnu.org/software/make/manual/html_node/&#34;</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">        <span class="p">(</span><span class="no">t</span> <span class="p">(</span><span class="nf">concat</span> <span class="nv">filename</span> <span class="s">&#34;/&#34;</span><span class="p">))))</span>
+</span></span></code></pre></div></div>
+<h2 id="resolving-index-references">
+  Resolving index references
+  <a class="heading-anchor" href="#resolving-index-references">#</a>
+</h2>
+<p>Given an info link like <code>emacs:help-mode</code>, we can&rsquo;t tell from the name
+whether <code>help-mode</code> is the name of a node or an index entry.  It&rsquo;s
+important to know, because the latter needs to be exported as a URL
+anchor with an <code>index-</code> prefix.</p>
+<p>What we can do is try it as one, then the other.</p>
+<div class="code-snippet"><p class="license">GPL-3.0-only</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-emacs-lisp" data-lang="emacs-lisp"><span class="line"><span class="cl"><span class="p">(</span><span class="nb">defun</span> <span class="nv">rab-ol-info--resolve-name</span> <span class="p">(</span><span class="nv">manual</span> <span class="nv">name</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">  <span class="s">&#34;Resolve NAME in MANUAL to (node-name . anchor-or-nil).
+</span></span></span><span class="line"><span class="cl"><span class="s">If NAME is a valid node name, return (NAME . nil).
+</span></span></span><span class="line"><span class="cl"><span class="s">If NAME is an index entry, return (containing-node . index-anchor).&#34;</span>
+</span></span><span class="line"><span class="cl">  <span class="p">(</span><span class="nb">with-temp-buffer</span>
+</span></span><span class="line"><span class="cl">    <span class="p">(</span><span class="nv">Info-mode</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">    <span class="p">(</span><span class="nb">if</span> <span class="p">(</span><span class="nb">ignore-errors</span> <span class="p">(</span><span class="nv">Info-find-node</span> <span class="nv">manual</span> <span class="nv">name</span><span class="p">))</span>
+</span></span><span class="line"><span class="cl">        <span class="p">(</span><span class="nf">cons</span> <span class="nv">name</span> <span class="no">nil</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">      <span class="p">(</span><span class="nv">Info-find-node</span> <span class="nv">manual</span> <span class="s">&#34;Top&#34;</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">      <span class="p">(</span><span class="nb">if</span> <span class="p">(</span><span class="nb">ignore-errors</span> <span class="p">(</span><span class="nv">Info-index</span> <span class="nv">name</span><span class="p">))</span>
+</span></span><span class="line"><span class="cl">          <span class="p">(</span><span class="nf">cons</span> <span class="nv">Info-current-node</span>
+</span></span><span class="line"><span class="cl">                <span class="p">(</span><span class="nf">format</span> <span class="s">&#34;index-%s&#34;</span> <span class="p">(</span><span class="nv">org-info--expand-node-name</span> <span class="nv">name</span><span class="p">)))</span>
+</span></span><span class="line"><span class="cl">        <span class="p">(</span><span class="nf">cons</span> <span class="nv">name</span> <span class="no">nil</span><span class="p">)))))</span>
+</span></span></code></pre></div></div>
+<h2 id="advise-org-info-export">
+  Advise <code>org-info-export</code>
+  <a class="heading-anchor" href="#advise-org-info-export">#</a>
+</h2>
+<p>With those helpers place, we can advise <code>org-info-export</code> to link to
+the page-per-node documentation, either directly to the node, or to
+the appropriate anchor within the node.  Formats other than HTML
+fall through to the default implementation.</p>
+<div class="code-snippet"><p class="license">GPL-3.0-only</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-emacs-lisp" data-lang="emacs-lisp"><span class="line"><span class="cl"><span class="p">(</span><span class="nb">define-advice</span> <span class="nv">org-info-export</span>
+</span></span><span class="line"><span class="cl">    <span class="p">(</span><span class="nb">:around</span> <span class="p">(</span><span class="nv">orig</span> <span class="nv">path</span> <span class="nv">desc</span> <span class="nf">format</span><span class="p">)</span> <span class="nv">rab-ol-info-export</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">  <span class="p">(</span><span class="nb">if</span> <span class="p">(</span><span class="nf">eq</span> <span class="nf">format</span> <span class="ss">&#39;html</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">    <span class="p">(</span><span class="nb">pcase-let</span> <span class="p">((</span><span class="o">`</span><span class="p">(</span><span class="o">,</span><span class="nv">manual</span> <span class="o">.</span> <span class="o">,</span><span class="nv">name</span><span class="p">)</span> <span class="p">(</span><span class="nv">org-info--link-file-node</span> <span class="nv">path</span><span class="p">)))</span>
+</span></span><span class="line"><span class="cl">      <span class="p">(</span><span class="nb">let*</span> <span class="p">((</span><span class="nv">base</span> <span class="p">(</span><span class="nv">rab-ol-info-map-html-url</span> <span class="nv">manual</span><span class="p">))</span>
+</span></span><span class="line"><span class="cl">             <span class="p">(</span><span class="nv">url</span> <span class="p">(</span><span class="nb">if</span> <span class="p">(</span><span class="nv">string=</span> <span class="nv">name</span> <span class="s">&#34;Top&#34;</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">                      <span class="nv">base</span>
+</span></span><span class="line"><span class="cl">                    <span class="p">(</span><span class="nb">let</span> <span class="p">((</span><span class="nv">resolved</span> <span class="p">(</span><span class="nv">rab-ol-info--resolve-name</span> <span class="nv">manual</span> <span class="nv">name</span><span class="p">)))</span>
+</span></span><span class="line"><span class="cl">                      <span class="p">(</span><span class="nf">format</span> <span class="s">&#34;%s%s.html%s&#34;</span>
+</span></span><span class="line"><span class="cl">                              <span class="nv">base</span>
+</span></span><span class="line"><span class="cl">                              <span class="p">(</span><span class="nv">org-info--expand-node-name</span> <span class="p">(</span><span class="nf">car</span> <span class="nv">resolved</span><span class="p">))</span>
+</span></span><span class="line"><span class="cl">                              <span class="p">(</span><span class="nb">if</span> <span class="p">(</span><span class="nf">cdr</span> <span class="nv">resolved</span><span class="p">)</span>
+</span></span><span class="line"><span class="cl">                                  <span class="p">(</span><span class="nf">concat</span> <span class="s">&#34;#&#34;</span> <span class="p">(</span><span class="nf">cdr</span> <span class="nv">resolved</span><span class="p">))</span>
+</span></span><span class="line"><span class="cl">                                <span class="s">&#34;&#34;</span><span class="p">))))))</span>
+</span></span><span class="line"><span class="cl">        <span class="p">(</span><span class="nf">format</span> <span class="s">&#34;&lt;a href=\&#34;%s\&#34;&gt;%s&lt;/a&gt;&#34;</span> <span class="nv">url</span> <span class="p">(</span><span class="nb">or</span> <span class="nv">desc</span> <span class="nv">path</span><span class="p">))))</span>
+</span></span><span class="line"><span class="cl">    <span class="p">(</span><span class="nf">funcall</span> <span class="nv">orig</span> <span class="nv">path</span> <span class="nv">desc</span> <span class="nf">format</span><span class="p">)))</span>
+</span></span></code></pre></div></div>

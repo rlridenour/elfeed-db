@@ -1,0 +1,1201 @@
+
+
+<div id="outline-container-about" class="outline-2">
+<h2 id="about"><span class="section-number-2">1.</span> About&#xa0;&#xa0;&#xa0;<span class="tag"><span class="platformEngineering">platformEngineering</span>&#xa0;<span class="architecture">architecture</span>&#xa0;<span class="templates">templates</span></span></h2>
+<div class="outline-text-2" id="text-about">
+
+<div id="org2f8d27c" class="figure">
+<p><img src="https://www.chiply.dev/images/pattern-inheritance-banner.jpeg" alt="pattern-inheritance-banner.jpeg" />
+</p>
+<p><span class="figure-number">Figure 1: </span>JPEG produced with <a href="https://openai.com/index/introducing-4o-image-generation/">DALL-E 4o</a></p>
+</div>
+
+<p>
+Your payments team patches a JWT library CVE on Thursday.  Your inventory team patches the same CVE on Monday.  Your notifications team hasn't noticed yet.  All three services started life as a <code>git clone</code> of the same internal template, and the day after the clone, they stopped sharing anything at all.
+</p>
+
+<p>
+This post is about the workflow I'd reach for to stop that happening: a three-tier <b>fork</b> hierarchy &#x2013; community template, org fork, team forks &#x2013; that lets a platform team push security and infrastructure changes downstream through ordinary <code>git fetch</code> and <code>git merge</code>, the way a subclass picks up a base-class fix.  I'll also cover why I'd reach for it <b>over</b> the obvious alternatives (<a href="https://github.com/cruft/cruft">cruft</a>, internal packages, monorepos), because that's the first question anyone reading this should ask.
+</p>
+</div>
+</div>
+<div id="outline-container-the-problem" class="outline-2">
+<h2 id="the-problem"><span class="section-number-2">2.</span> The Problem: Service Proliferation Without Standards&#xa0;&#xa0;&#xa0;<span class="tag"><span class="architecture">architecture</span>&#xa0;<span class="platformEngineering">platformEngineering</span></span></h2>
+<div class="outline-text-2" id="text-the-problem">
+<p>
+Every growing engineering organization hits the same inflection point<sup><a id="fnr.1" class="footref" href="https://www.chiply.dev/#fn.1" role="doc-backlink">1</a></sup>.  A second team needs to build an API service.  Then a third.  Then a tenth.
+</p>
+
+<p>
+Without intervention, each team makes its own choices about project structure, dependency management, database access patterns, authentication middleware, health check endpoints, logging configuration, error handling, and deployment manifests.  The resulting landscape looks something like this:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-mermaid">graph TD
+    subgraph "Without Standards"
+        T1[Team Alpha] --&gt;|builds from scratch| S1[Service A&lt;br/&gt;SQLAlchemy sync&lt;br/&gt;custom logging&lt;br/&gt;no health checks]
+        T2[Team Beta] --&gt;|builds from scratch| S2[Service B&lt;br/&gt;raw asyncpg&lt;br/&gt;structlog&lt;br/&gt;custom auth middleware]
+        T3[Team Gamma] --&gt;|builds from scratch| S3[Service C&lt;br/&gt;Tortoise ORM&lt;br/&gt;stdlib logging&lt;br/&gt;JWT auth]
+        T4[Team Delta] --&gt;|builds from scratch| S4[Service D&lt;br/&gt;SQLModel&lt;br/&gt;loguru&lt;br/&gt;API key auth]
+    end
+</pre>
+</div>
+
+<p>
+Every service works.  None of them work the same way.  The consequences compound:
+</p>
+
+<ul class="org-ul">
+<li><b>Onboarding cost</b>: Engineers moving between teams have to relearn fundamental code patterns.</li>
+<li><b>Operational burden</b>: SREs can't write generic runbooks when every service has different logging, health checks, and failure modes.</li>
+<li><b>Security surface</b>: Each team independently solves authentication, input validation, and secrets management &#x2013; and each implementation has its own bugs.</li>
+<li><b>Upgrade paralysis</b>: When a critical dependency needs patching (say, a CVE in your database driver), there's no single place to make the fix.  You're patching N services with N different integration approaches.</li>
+</ul>
+
+<p>
+The usual response is to write an internal wiki page titled "How to Build a FastAPI Service."  That doesn't work.  Documentation decays<sup><a id="fnr.2" class="footref" href="https://www.chiply.dev/#fn.2" role="doc-backlink">2</a></sup>, and even when engineers read it, translating prose into working code introduces drift on day one.  You want running code, not running prose.
+</p>
+</div>
+</div>
+<div id="outline-container-the-running-example" class="outline-2">
+<h2 id="the-running-example"><span class="section-number-2">3.</span> The Running Example: FastAPI + Async Postgres&#xa0;&#xa0;&#xa0;<span class="tag"><span class="fastAPI">fastAPI</span>&#xa0;<span class="postgres">postgres</span>&#xa0;<span class="asyncio">asyncio</span></span></h2>
+<div class="outline-text-2" id="text-the-running-example">
+<p>
+To make this concrete, let's work with a stack that's extremely common in modern Python shops: a <a href="https://fastapi.tiangolo.com/">FastAPI</a> service backed by <a href="https://www.postgresql.org/">PostgreSQL</a>, with asynchronous database access for performance<sup><a id="fnr.3" class="footref" href="https://www.chiply.dev/#fn.3" role="doc-backlink">3</a></sup>.
+</p>
+
+<p>
+This seemingly simple stack requires a surprising number of interlocking decisions.  The table below reflects opinionated defaults for this particular stack &#x2013; your org may reasonably choose differently, but the point is that each choice constrains the others:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Concern</th>
+<th scope="col" class="org-left">Options</th>
+<th scope="col" class="org-left">Opinionated default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">Async DB driver</td>
+<td class="org-left"><code>asyncpg</code>, <a href="https://www.psycopg.org/psycopg3/docs/">psycopg3</a> (async mode), <code>aiopg</code></td>
+<td class="org-left"><a href="https://magicstack.github.io/asyncpg/current/">asyncpg</a> (fastest, most mature)</td>
+</tr>
+
+<tr>
+<td class="org-left">ORM / query builder</td>
+<td class="org-left"><code>SQLAlchemy</code> 2.0 async, <a href="https://sqlmodel.tiangolo.com/">SQLModel</a>, <a href="https://tortoise.github.io/">Tortoise ORM</a>, raw SQL</td>
+<td class="org-left"><a href="https://docs.sqlalchemy.org/en/20/orm/extensions/asyncio.html">SQLAlchemy 2.0</a> (ecosystem, flexibility)</td>
+</tr>
+
+<tr>
+<td class="org-left">Migrations</td>
+<td class="org-left"><code>Alembic</code> (async-aware), <a href="https://github.com/tortoise/aerich">aerich</a>, manual SQL</td>
+<td class="org-left"><a href="https://alembic.sqlalchemy.org/en/latest/">Alembic</a></td>
+</tr>
+
+<tr>
+<td class="org-left">Connection pooling</td>
+<td class="org-left"><code>SQLAlchemy</code> built-in async pool, <a href="https://www.pgbouncer.org/">pgBouncer</a> sidecar</td>
+<td class="org-left">Both (app-level + infra-level)</td>
+</tr>
+
+<tr>
+<td class="org-left">Config management</td>
+<td class="org-left"><code>pydantic-settings</code>, env vars, Vault, AWS SSM</td>
+<td class="org-left"><a href="https://docs.pydantic.dev/latest/concepts/pydantic_settings/">pydantic-settings</a> + Vault</td>
+</tr>
+
+<tr>
+<td class="org-left">Testing</td>
+<td class="org-left"><code>pytest</code> + <code>httpx</code> + <code>testcontainers</code></td>
+<td class="org-left"><a href="https://pytest-asyncio.readthedocs.io/en/latest/">pytest-asyncio</a> + <a href="https://www.python-httpx.org/">httpx.AsyncClient</a></td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Getting each of these right takes iteration.  Getting them all right <b>together</b>, in a way that's coherent and production-ready, takes substantially more.  This is the kind of compound problem where you should be reaching for someone else's working answers, not building your own.
+</p>
+</div>
+</div>
+<div id="outline-container-reaching-for-templates" class="outline-2">
+<h2 id="reaching-for-templates"><span class="section-number-2">4.</span> Templates Exist, but Cloning Strands You&#xa0;&#xa0;&#xa0;<span class="tag"><span class="cookiecutter">cookiecutter</span>&#xa0;<span class="templates">templates</span></span></h2>
+<div class="outline-text-2" id="text-reaching-for-templates">
+<p>
+The open source community has already solved the general version of this problem.  <a href="https://github.com/fastapi/full-stack-fastapi-template">full-stack-fastapi-template</a> (maintained by FastAPI's author) ships SQLModel, Alembic, async SQLAlchemy, JWT auth, pydantic-settings, Docker Compose, and pytest infrastructure in a single repo.  The <a href="https://github.com/cookiecutter/cookiecutter">Cookiecutter</a> ecosystem offers parameterized variants like <a href="https://github.com/arthurhenrique/cookiecutter-fastapi">cookiecutter-fastapi</a>.  Pick one of these and you've skipped a couple of months of dependency-archaeology and connection-pool tuning.
+</p>
+
+<p>
+The catch is what you get the day after you adopt it.  <code>git clone</code> and <code>cookiecutter generate</code> both produce a <b>snapshot</b>: a point-in-time copy of the template's state with no live link back to its origin.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-mermaid">graph LR
+    subgraph "Clone / Generate (Point-in-Time Snapshot)"
+        direction LR
+        Template[Community Template&lt;br/&gt;v1.0] --&gt;|clone / generate| TeamRepo[Team's Service]
+        Template --&gt;|v1.1: security fix| Nowhere1[❌ Not inherited]
+        Template --&gt;|v1.2: perf improvement| Nowhere2[❌ Not inherited]
+        Template --&gt;|v1.3: new best practice| Nowhere3[❌ Not inherited]
+    end
+</pre>
+</div>
+
+<p>
+When the community template later fixes a vulnerability in its auth middleware, swaps in a faster async driver, or improves its connection pool defaults, none of it reaches you.  Every improvement requires someone on your team to notice, understand, and manually port it.  In practice, that never happens.  The template was useful on day one and forgotten on day two.
+</p>
+</div>
+<div id="outline-container-why-not-cruft" class="outline-3">
+<h3 id="why-not-cruft"><span class="section-number-3">4.1.</span> "Why Not Just Use cruft, or Internal Packages?"</h3>
+<div class="outline-text-3" id="text-why-not-cruft">
+<p>
+This is the right first question, and it deserves an answer before I go any further.
+</p>
+
+<p>
+<a href="https://github.com/cruft/cruft">cruft</a> solves the snapshot problem by recording the template version a project was generated from and offering <code>cruft update</code> to apply later template diffs as a patch.  It's a real improvement over <code>cookiecutter generate</code>, and for a single layer of inheritance (community template → service) it's simpler than what I'm about to describe.  Where cruft starts to creak is at the second layer: when your <b>organization</b> wants to express opinions on top of the community template that every service then inherits.  cruft doesn't model "fork of a fork" naturally, and patch-based updates are less forgiving than three-way merges when conflicts get gnarly.  If you only need one layer of inheritance, use cruft and stop reading.
+</p>
+
+<p>
+Internal packages (<code>acme-fastapi-core</code>, <code>acme-observability</code>) are the right answer for <b>runtime</b> concerns: middleware, auth wiring, observability hooks, database session helpers.  Anything that can live behind a function call should live behind a function call.  But packages don't ship project structure &#x2013; they don't give you a Dockerfile, a CI pipeline, a directory layout, an Alembic config, deployment manifests, or the boilerplate that wires the packages together.  Most mature platform teams end up doing <b>both</b>: a fork hierarchy for the scaffold, packages for the runtime behaviour.  This post is about the scaffold half.
+</p>
+
+<p>
+Monorepos sidestep the problem entirely by removing the boundaries that allowed drift in the first place.  If you already have working monorepo tooling, you probably don't need this post.  If you don't, adopting Bazel or Pants to solve a template-drift problem is a heavy detour.
+</p>
+
+<p>
+With those out of the way: here's the fork story.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-why-fork-not-clone" class="outline-2">
+<h2 id="why-fork-not-clone"><span class="section-number-2">5.</span> Why Fork, Not Clone&#xa0;&#xa0;&#xa0;<span class="tag"><span class="git">git</span>&#xa0;<span class="versionControl">versionControl</span></span></h2>
+<div class="outline-text-2" id="text-why-fork-not-clone">
+<p>
+A fork preserves a relationship; a clone severs it.  When you <a href="https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/working-with-forks/about-forks">fork a repository</a><sup><a id="fnr.4" class="footref" href="https://www.chiply.dev/#fn.4" role="doc-backlink">4</a></sup> you get a copy with full history, a remote reference back to the original, and the ability to <code>git fetch upstream</code> and <code>git merge</code> as the upstream evolves.  That upstream remote is the entire mechanic this post relies on.
+</p>
+
+<p>
+The mental model is loose object-oriented inheritance<sup><a id="fnr.5" class="footref" href="https://www.chiply.dev/#fn.5" role="doc-backlink">5</a></sup>: your fork inherits from upstream, you override specific files, and you manually choose when to absorb base-class changes.  The "manual" part is a feature &#x2013; automatic propagation of breaking changes into production infrastructure would be terrifying.
+</p>
+</div>
+</div>
+<div id="outline-container-three-tier-hierarchy" class="outline-2">
+<h2 id="three-tier-hierarchy"><span class="section-number-2">6.</span> The Three-Tier Fork Hierarchy&#xa0;&#xa0;&#xa0;<span class="tag"><span class="architecture">architecture</span>&#xa0;<span class="platformEngineering">platformEngineering</span></span></h2>
+<div class="outline-text-2" id="text-three-tier-hierarchy">
+<p>
+Here's the architecture I recommend.  It has three tiers:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-mermaid">graph TB
+    subgraph Tier1["Tier 1: Community Upstream"]
+        Upstream[Community Template&lt;br/&gt;e.g. tiangolo/full-stack-fastapi-template&lt;br/&gt;&lt;i&gt;Battle-tested patterns&lt;/i&gt;]
+    end
+
+    subgraph Tier2["Tier 2: Organization Fork"]
+        OrgFork[Org Gold Standard&lt;br/&gt;e.g. acme-corp/fastapi-service-template&lt;br/&gt;&lt;i&gt;Org opinions applied&lt;/i&gt;]
+    end
+
+    subgraph Tier3["Tier 3: Team Forks"]
+        TeamA[Team Alpha Fork&lt;br/&gt;payments-service]
+        TeamB[Team Beta Fork&lt;br/&gt;inventory-service]
+        TeamC[Team Gamma Fork&lt;br/&gt;notifications-service]
+    end
+
+    Upstream --&gt;|"fork + customize"| OrgFork
+    OrgFork --&gt;|"fork per service"| TeamA
+    OrgFork --&gt;|"fork per service"| TeamB
+    OrgFork --&gt;|"fork per service"| TeamC
+
+    Upstream -.-&gt;|"upstream sync"| OrgFork
+    OrgFork -.-&gt;|"upstream sync"| TeamA
+    OrgFork -.-&gt;|"upstream sync"| TeamB
+    OrgFork -.-&gt;|"upstream sync"| TeamC
+</pre>
+</div>
+</div>
+<div id="outline-container-tier-1" class="outline-3">
+<h3 id="tier-1"><span class="section-number-3">6.1.</span> Tier 1: Community Upstream</h3>
+<div class="outline-text-3" id="text-tier-1">
+<p>
+This is the open source template you've chosen as your foundation.  You don't modify it directly.  It represents the community's best understanding of how to build this type of service<sup><a id="fnr.6" class="footref" href="https://www.chiply.dev/#fn.6" role="doc-backlink">6</a></sup>.
+</p>
+
+<p>
+A warning before going further: a fork chain is also a <b>supply chain</b>, and the same mechanism that propagates security fixes downstream propagates malicious or buggy commits with equal efficiency.  Treat the choice of upstream like the choice of any other production dependency.  Concretely, before adopting an upstream:
+</p>
+
+<ul class="org-ul">
+<li>Check that the project has more than one active maintainer, a recent release cadence, and evidence that someone reviews PRs.  A scaffold maintained by one person on weekends is a single point of failure for your fleet.</li>
+<li>Pin to <b>signed tags</b>, not <code>upstream/main</code>.  Require commit signature verification at the Tier 2 boundary so an upstream account compromise can't ride a <code>git fetch</code> straight into your services.</li>
+<li>Subscribe the org fork to the upstream's <a href="https://docs.github.com/en/code-security/security-advisories/working-with-repository-security-advisories/about-repository-security-advisories">GitHub Security Advisories</a> and <a href="https://osv.dev/">OSV</a> feeds.  Many projects ship security fixes silently in point releases without filing a CVE.</li>
+<li>Run <a href="https://github.com/pypa/pip-audit">pip-audit</a> / <code>osv-scanner</code> on every Tier 2 merge.  An SBOM generated at this boundary is the only honest record of what you actually shipped to teams.  An <code>ORG_CHANGES.md</code> manifest documents intent; an SBOM documents reality.</li>
+</ul>
+</div>
+</div>
+<div id="outline-container-tier-2" class="outline-3">
+<h3 id="tier-2"><span class="section-number-3">6.2.</span> Tier 2: Organization Fork (The Gold Standard)</h3>
+<div class="outline-text-3" id="text-tier-2">
+<p>
+This is where your platform team applies organizational opinions on top of the community template.  This fork is maintained by your platform or infrastructure team and represents your org's "blessed" way to build a service of this type.
+</p>
+
+<p>
+Typical org-level customizations include:
+</p>
+
+<ul class="org-ul">
+<li><b>Authentication</b>: Swap JWT for your org's OIDC provider or service mesh auth.</li>
+<li><b>Observability</b>: Add your org's <a href="https://opentelemetry.io/">OpenTelemetry</a> configuration, custom metrics, and tracing headers.</li>
+<li><b>Secrets management</b>: Integrate with <a href="https://developer.hashicorp.com/vault">Vault</a>, AWS Secrets Manager, or whatever your org uses.</li>
+<li><b>CI/CD</b>: Replace generic GitHub Actions with your org's pipeline templates.</li>
+<li><b>Deployment manifests</b>: Add Kubernetes manifests, Helm charts, or Terraform modules that match your infrastructure.</li>
+<li><b>Compliance</b>: Add security scanning, license checking, and audit logging requirements.</li>
+<li><b>Internal libraries</b>: Wire in your org's shared Python packages for common concerns.</li>
+</ul>
+
+<p>
+The platform team's job is to keep this fork synchronized with upstream while maintaining the org's customizations<sup><a id="fnr.7" class="footref" href="https://www.chiply.dev/#fn.7" role="doc-backlink">7</a></sup>.
+</p>
+</div>
+</div>
+<div id="outline-container-tier-3" class="outline-3">
+<h3 id="tier-3"><span class="section-number-3">6.3.</span> Tier 3: Team Forks (Concrete Services)</h3>
+<div class="outline-text-3" id="text-tier-3">
+<p>
+Individual teams fork the org's gold standard to create their specific services.  A team building a payments service forks <code>acme-corp/fastapi-service-template</code> into <code>acme-corp/payments-service</code>, then adds their domain-specific models, routes, and business logic.
+</p>
+
+<p>
+Teams get the org's opinions "for free" and can focus entirely on their domain problem.  When the platform team pushes an improvement to the gold standard (say, upgrading the OpenTelemetry SDK or fixing a connection pool misconfiguration), teams can pull that change into their fork with a standard <code>git merge</code>.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-setting-up-the-hierarchy" class="outline-2">
+<h2 id="setting-up-the-hierarchy"><span class="section-number-2">7.</span> Setting Up the Hierarchy&#xa0;&#xa0;&#xa0;<span class="tag"><span class="git">git</span>&#xa0;<span class="howTo">howTo</span></span></h2>
+<div class="outline-text-2" id="text-setting-up-the-hierarchy">
+</div>
+<div id="outline-container-step-1-fork" class="outline-3">
+<h3 id="step-1-fork"><span class="section-number-3">7.1.</span> Step 1: Fork the Community Template</h3>
+<div class="outline-text-3" id="text-step-1-fork">
+<p>
+On GitHub, fork the community template into your org's namespace:
+</p>
+
+<p>
+<code>tiangolo/full-stack-fastapi-template</code> → <code>acme-corp/fastapi-service-template</code>
+</p>
+
+<p>
+Then clone your org fork locally:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-bash">git clone git@github.com:acme-corp/fastapi-service-template.git
+cd fastapi-service-template
+git remote add upstream git@github.com:fastapi/full-stack-fastapi-template.git
+# Disable accidental pushes to upstream
+git remote set-url --push upstream no_push
+git remote -v
+# origin    git@github.com:acme-corp/fastapi-service-template.git (fetch)
+# origin    git@github.com:acme-corp/fastapi-service-template.git (push)
+# upstream  git@github.com:fastapi/full-stack-fastapi-template.git (fetch)
+# upstream  no_push (push)
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-step-2-branch-strategy" class="outline-3">
+<h3 id="step-2-branch-strategy"><span class="section-number-3">7.2.</span> Step 2: Create an Org Customization Branch Strategy</h3>
+<div class="outline-text-3" id="text-step-2-branch-strategy">
+<p>
+This is a critical decision<sup><a id="fnr.8" class="footref" href="https://www.chiply.dev/#fn.8" role="doc-backlink">8</a></sup>.  I recommend maintaining two long-lived branches in the org fork:
+</p>
+
+<ul class="org-ul">
+<li><code>upstream-mirror</code>: Tracks the upstream template exactly.  Never commit org changes here.</li>
+<li><code>main</code>: Contains the org's customizations on top of upstream.</li>
+</ul>
+
+<div class="org-src-container">
+<pre class="src src-bash"># Create the mirror branch from upstream's main, NOT from your customized main
+git fetch upstream
+git checkout -b upstream-mirror upstream/main
+git push origin upstream-mirror
+
+# main branch is where org customizations live
+git checkout main
+</pre>
+</div>
+
+<p>
+When you want to sync with upstream:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-bash"># Update the mirror
+git checkout upstream-mirror
+git fetch upstream
+git merge upstream/main
+git push origin upstream-mirror
+
+# Merge upstream changes into org's main
+git checkout main
+git merge upstream-mirror
+# Resolve conflicts, keeping org customizations where intentional
+git push origin main
+</pre>
+</div>
+
+<p>
+The <code>upstream-mirror</code> ranch gives you a clean diff between "what upstream looks like" and "what our org version looks like."  This is invaluable for understanding exactly what your org has changed.
+</p>
+
+<p>
+For simple, infrequent syncs, GitHub's <a href="https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/working-with-forks/syncing-a-fork">"Sync fork"</a> button and the <a href="https://cli.github.com/manual/gh_repo_sync">gh repo sync</a> CLI command offer lighter-weight alternatives.  These work well when the org fork has minimal divergence, but for forks with significant customizations you'll want the mirror-branch workflow above to keep a clear audit trail.
+</p>
+</div>
+</div>
+<div id="outline-container-step-3-org-customizations" class="outline-3">
+<h3 id="step-3-org-customizations"><span class="section-number-3">7.3.</span> Step 3: Apply Org Customizations</h3>
+<div class="outline-text-3" id="text-step-3-org-customizations">
+<p>
+Now apply your org's opinions to <code>main</code>.  The single most important rule: <b>keep the diff between your fork and its upstream as small as possible.</b>  Every line you change in a file that upstream also changes is a future merge conflict.  Before modifying an upstream file, ask: "Can I achieve this by adding a new file instead?"  Often you can.  A new <code>org_middleware.py</code> that's imported by the entrypoint is better than editing the middleware directly.
+</p>
+
+<p>
+Some specific guidelines:
+</p>
+
+<p>
+<b>Prefer additive changes over modifications.</b>  Adding new files (a <code>deploy/</code> directory, an <code>internal_libs/</code> package, a <code>.github/workflows/ci.yml</code>) is low-conflict.  Modifying files that upstream also modifies (<code>main.py</code>, <code>requirements.txt</code>, <code>Dockerfile</code>) is high-conflict.
+</p>
+
+<p>
+<b>Use configuration layers.</b>  Instead of editing <code>settings.py</code> directly, create an <code>org_settings.py</code> that imports and extends the base settings.  This isolates your changes from upstream's evolution of the settings module.
+</p>
+
+<p>
+<b>Document every divergence.</b>  Maintain an <code>ORG_CHANGES.md</code> file that catalogs what you've changed and why.  When merge conflicts arise, this document tells you whether the conflict is in code you intentionally modified.  A typical manifest looks like:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-markdown">## Org Customizations
+
+### Authentication (modified: app/core/security.py)
+- Replaced JWT auth with OIDC integration via org's identity provider
+- Added service-to-service mTLS validation
+
+### Observability (added: app/observability/)
+- OpenTelemetry auto-instrumentation with custom span attributes
+- Structured logging via [[https://www.structlog.org/en/stable/][structlog]] with org-standard fields
+
+### CI/CD (replaced: .github/workflows/)
+- Upstream GitHub Actions replaced with GitLab CI
+- Added SAST scanning, container scanning, license compliance
+
+### Database (modified: app/core/db.py)
+- Connection pool max_size increased from 10 to 50
+- Added read-replica routing for GET endpoints
+</pre>
+</div>
+
+<p>
+This document is your merge conflict playbook.  When upstream changes <code>app/core/security.py</code> and you get a conflict, you check the manifest: "We intentionally replaced this with OIDC.  Ignore upstream's changes to the JWT implementation, but check if they've changed anything else in this file."
+</p>
+</div>
+</div>
+<div id="outline-container-step-4-team-forks" class="outline-3">
+<h3 id="step-4-team-forks"><span class="section-number-3">7.4.</span> Step 4: Team Forks</h3>
+<div class="outline-text-3" id="text-step-4-team-forks">
+<p>
+A note on mechanics: GitHub will not let you fork <code>acme-corp/fastapi-service-template</code> into another repo in the <b>same</b> org via the fork button &#x2013; a given upstream can only have one fork per namespace.  In practice, teams create a new empty repo (<code>acme-corp/payments-service</code>), then seed it from the org template using <code>git clone --bare</code> and <code>git push --mirror</code>, and finally add the org template as a long-lived remote.  You lose GitHub's fork-network UI for the Tier 2 → Tier 3 hop, but the git-level inheritance relationship is identical.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-bash"># One-time seeding of a new service repo from the org template
+git clone --bare git@github.com:acme-corp/fastapi-service-template.git
+cd fastapi-service-template.git
+git push --mirror git@github.com:acme-corp/payments-service.git
+cd .. &amp;&amp; rm -rf fastapi-service-template.git
+
+# Then clone the new service repo and wire up the org-template remote
+git clone git@github.com:acme-corp/payments-service.git
+cd payments-service
+git remote add org-template git@github.com:acme-corp/fastapi-service-template.git
+git remote set-url --push org-template no_push
+</pre>
+</div>
+
+<p>
+Teams should similarly maintain an <code>org-template-mirror</code> branch and merge into <code>main</code>:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-bash">git checkout -b org-template-mirror
+git fetch org-template
+git merge org-template/main
+git push origin org-template-mirror
+
+git checkout main
+git merge org-template-mirror
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-how-changes-flow" class="outline-3">
+<h3 id="how-changes-flow"><span class="section-number-3">7.5.</span> How Changes Flow</h3>
+<div class="outline-text-3" id="text-how-changes-flow">
+<p>
+With the hierarchy in place, improvements flow downstream through the fork chain.  Here's what different types of changes look like in practice:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-mermaid">graph LR
+    subgraph "Change Propagation"
+        direction LR
+        U[Community&lt;br/&gt;Template] --&gt;|"1. Publishes&lt;br/&gt;security fix"| O[Org Fork]
+        O --&gt;|"2. Platform team&lt;br/&gt;validates + merges"| OP[Org Main ✅]
+        OP -.-&gt;|"3. Teams pull&lt;br/&gt;from org-template"| S1[payments-service ✅]
+        OP -.-&gt;|"3. Teams pull&lt;br/&gt;from org-template"| S2[inventory-service ✅]
+    end
+</pre>
+</div>
+</div>
+<div id="outline-container-scenario-security-fix" class="outline-4">
+<h4 id="scenario-security-fix"><span class="section-number-4">7.5.1.</span> Scenario: Upstream Security Fix</h4>
+<div class="outline-text-4" id="text-scenario-security-fix">
+<ol class="org-ol">
+<li>The community template patches a vulnerability in its authentication middleware.</li>
+<li>Your platform team fetches upstream, merges into <code>upstream-mirror</code>, then merges into <code>main</code>.</li>
+<li>The platform team validates the fix works with org customizations and pushes to <code>main</code>.</li>
+<li>Teams fetch from <code>org-template</code> and merge into their services.</li>
+</ol>
+
+<p>
+Total effort: one careful merge by the platform team + N trivial merges by service teams.  Without the fork chain, you'd need N independent teams to each discover, understand, and port the fix.
+</p>
+</div>
+</div>
+<div id="outline-container-scenario-observability-upgrade" class="outline-4">
+<h4 id="scenario-observability-upgrade"><span class="section-number-4">7.5.2.</span> Scenario: Org-Wide Observability Upgrade</h4>
+<div class="outline-text-4" id="text-scenario-observability-upgrade">
+<ol class="org-ol">
+<li>The platform team upgrades the OpenTelemetry SDK and adds new custom spans to the org fork.</li>
+<li>Teams fetch and merge from <code>org-template</code>.</li>
+<li>Every service gets improved observability without any team doing custom work.</li>
+</ol>
+</div>
+</div>
+<div id="outline-container-scenario-team-feature" class="outline-4">
+<h4 id="scenario-team-feature"><span class="section-number-4">7.5.3.</span> Scenario: Team-Specific Feature</h4>
+<div class="outline-text-4" id="text-scenario-team-feature">
+<p>
+A team adds domain-specific models, routes, and business logic.  These changes live entirely in the team's fork and never propagate upward.  The fork hierarchy doesn't interfere &#x2013; the team just has additional files that don't exist in the org template.
+</p>
+</div>
+</div>
+</div>
+</div>
+<div id="outline-container-gotchas-fork-compatibility" class="outline-2">
+<h2 id="gotchas-fork-compatibility"><span class="section-number-2">8.</span> Gotchas That Break Fork Compatibility&#xa0;&#xa0;&#xa0;<span class="tag"><span class="pitfalls">pitfalls</span></span></h2>
+<div class="outline-text-2" id="text-gotchas-fork-compatibility">
+<p>
+The fork-based approach works well when changes are additive.  It gets painful when upstream or org changes are <b>incompatible</b> with downstream forks.  Here are the specific gotchas that can break the inheritance chain:
+</p>
+</div>
+<div id="outline-container-gotcha-file-renames" class="outline-3">
+<h3 id="gotcha-file-renames"><span class="section-number-3">8.1.</span> File Renames and Moves</h3>
+<div class="outline-text-3" id="text-gotcha-file-renames">
+<p>
+Renames are the most common source of painful merge conflicts.  If upstream renames <code>app/core/config.py</code> to <code>app/settings/config.py</code>, and your org fork has modifications to the original <code>app/core/config.py</code>, Git may not detect this as a rename-with-modification<sup><a id="fnr.9" class="footref" href="https://www.chiply.dev/#fn.9" role="doc-backlink">9</a></sup>.  Instead, you'll see the old file deleted and a new file created, with your org's changes silently lost.
+</p>
+
+<p>
+<b>Mitigation</b>: When merging upstream changes that include renames, always diff the deleted file against the new file manually.  Use <a href="https://git-scm.com/docs/git-diff">git diff &#x2013;find-renames</a> with a low similarity threshold to help Git detect renames:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-bash">git merge -X find-renames=40 upstream-mirror
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-gotcha-dependency-versions" class="outline-3">
+<h3 id="gotcha-dependency-versions"><span class="section-number-3">8.2.</span> Dependency Version Conflicts</h3>
+<div class="outline-text-3" id="text-gotcha-dependency-versions">
+<p>
+Upstream pins <code>sqlalchemy==2.0.30</code> in their <code>requirements.txt</code>.  Your org fork has pinned <code>sqlalchemy==2.0.25</code> because 2.0.30 has a regression with your custom dialect.  Three months later, upstream bumps to <code>sqlalchemy==2.1.0</code> with breaking API changes.
+</p>
+
+<p>
+The danger escalates with lock files (<code>poetry.lock</code>, <code>requirements.txt</code> with hashes).  Lock file conflicts are virtually impossible to resolve by hand<sup><a id="fnr.10" class="footref" href="https://www.chiply.dev/#fn.10" role="doc-backlink">10</a></sup>.
+</p>
+
+<p>
+<b>Mitigation</b>: don't try to "layer" lock files &#x2013; pip and poetry resolvers don't compose two requirement files cleanly, and <code>-r base.txt</code> followed by overrides will silently produce unsatisfiable resolutions.  Instead, pick one of two honest strategies:
+</p>
+
+<ol class="org-ol">
+<li><b>Single resolved lock file owned by the org fork.</b>  The org fork edits <code>pyproject.toml</code> directly to express its constraints (upper bounds on critical libs, swapped-in internal packages) and re-runs the resolver after every upstream merge.  Yes, this means <code>pyproject.toml</code> and the lock file are high-conflict zones, but it's the only approach that produces a coherent dependency graph.</li>
+<li><b>Constraints file.</b>  Keep upstream's <code>requirements.txt</code> unmodified and ship a separate <code>constraints.txt</code> that <code>pip install -c constraints.txt -r requirements.txt</code> consumes.  Constraints don't add dependencies, only bound them, so they don't fight the resolver.</li>
+</ol>
+
+<p>
+Run <a href="https://github.com/pypa/pip-audit">pip-audit</a> (or <code>osv-scanner</code>) on every upstream merge so security regressions surface in the Tier 2 PR, not in production.
+</p>
+</div>
+</div>
+<div id="outline-container-gotcha-entrypoint-changes" class="outline-3">
+<h3 id="gotcha-entrypoint-changes"><span class="section-number-3">8.3.</span> Entrypoint and Startup Sequence Changes</h3>
+<div class="outline-text-3" id="text-gotcha-entrypoint-changes">
+<p>
+The application entrypoint (<code>main.py</code>, <code>app/__init__.py</code>, or wherever the FastAPI <code>app</code> instance is created) is a high-conflict zone.  Both upstream and your org fork need to modify this file &#x2013; upstream to add framework features, your org to wire in custom middleware, startup hooks, and shutdown handlers.
+</p>
+
+<p>
+If upstream refactors the startup sequence (e.g., moving from a module-level <code>app = FastAPI()</code> to a factory function <code>create_app()</code>), every downstream fork that has modified the entrypoint will face a complex merge.
+</p>
+
+<p>
+<b>Mitigation</b>:
+</p>
+<ul class="org-ul">
+<li>Use a <b>lifecycle hooks</b> pattern.  Define well-known hook functions (<code>on_startup()</code>, <code>on_shutdown()</code>, <code>configure_middleware()</code>) in separate files that the entrypoint imports.  Upstream owns the entrypoint; your org owns the hook implementations.</li>
+<li>If upstream doesn't support this pattern, propose it upstream.  This is a legitimate contribution that benefits everyone.</li>
+</ul>
+</div>
+</div>
+<div id="outline-container-gotcha-migration-conflicts" class="outline-3">
+<h3 id="gotcha-migration-conflicts"><span class="section-number-3">8.4.</span> Database Migration Conflicts</h3>
+<div class="outline-text-3" id="text-gotcha-migration-conflicts">
+<p>
+Alembic migrations have a linear dependency chain: each migration references the previous one's revision ID<sup><a id="fnr.11" class="footref" href="https://www.chiply.dev/#fn.11" role="doc-backlink">11</a></sup>.  If upstream adds migration <code>abc123</code> and your org fork adds migration <code>def456</code>, both claim to be the "head."  Alembic calls this a "multiple heads" situation and refuses to run until you create a merge migration.  (This is the same Alembic we chose in the decision table above &#x2013; a great tool, but one that demands careful coordination across fork tiers.)
+</p>
+
+<p>
+At the team fork level, every team has domain-specific migrations that diverge from the org template's migrations, compounding the problem further.
+</p>
+
+<p>
+<b>Mitigation</b>: this is the case where you should break the inheritance.  Each service owns its own database, so migration history is fundamentally per-service and shouldn't be inherited at all.  The org template should ship migration <b>infrastructure</b> (the <code>alembic.ini</code>, <code>env.py</code>, naming conventions, CI checks for multiple heads) but ship <b>zero</b> migration revision files.  Treat the <code>alembic/versions/</code> directory as team-owned from day one and add it to the merge-conflict-prevention checklist alongside CI files.  If you genuinely have org-wide tables (a shared audit log, a tenancy table), publish them as a <b>library</b> the team imports, not as inherited migrations.
+</p>
+</div>
+</div>
+<div id="outline-container-gotcha-cicd-divergence" class="outline-3">
+<h3 id="gotcha-cicd-divergence"><span class="section-number-3">8.5.</span> CI/CD Pipeline Divergence</h3>
+<div class="outline-text-3" id="text-gotcha-cicd-divergence">
+<p>
+CI/CD pipelines tend to be heavily customized at every level of the hierarchy.  Upstream has generic GitHub Actions.  Your org replaces them with GitLab CI.  Teams add service-specific test stages.
+</p>
+
+<p>
+If upstream restructures their CI (renaming jobs, changing the workflow file layout), the merge into your org fork touches files you've completely replaced.
+</p>
+
+<p>
+<b>Mitigation</b>:
+</p>
+<ul class="org-ul">
+<li>Place CI files in a separate, clearly-namespaced directory.  If upstream uses <code>.github/workflows/</code>, put your org's CI in <code>.ci/</code> or <code>.gitlab/</code>.  This eliminates conflicts entirely because you're adding files, not modifying upstream's.</li>
+<li>Alternatively, <code>.gitignore</code> upstream's CI files in your org fork and maintain your own.</li>
+</ul>
+</div>
+</div>
+<div id="outline-container-gotcha-docker-conflicts" class="outline-3">
+<h3 id="gotcha-docker-conflicts"><span class="section-number-3">8.6.</span> Docker and Infrastructure File Conflicts</h3>
+<div class="outline-text-3" id="text-gotcha-docker-conflicts">
+<p>
+<code>Dockerfile</code>, <code>docker-compose.yml</code>, and Kubernetes manifests are modified at every tier.  Upstream sets up a basic multi-stage build.  Your org adds security scanning layers, internal registry references, and specific base images.  Teams add service-specific build arguments and sidecar containers.
+</p>
+
+<p>
+<b>Mitigation</b>:
+</p>
+<ul class="org-ul">
+<li>Use Docker Compose <a href="https://docs.docker.com/compose/how-tos/multiple-compose-files/extends/">extends</a> or <code>override</code> files: <code>docker-compose.yml</code> (upstream) + <code>docker-compose.org.yml</code> (org overrides) + <code>docker-compose.team.yml</code> (team overrides).</li>
+<li>For Dockerfiles, consider a base image strategy: the org publishes a base image with org-specific layers, and team Dockerfiles use <code>FROM acme-corp/python-service-base:latest</code> instead of modifying the upstream Dockerfile.</li>
+</ul>
+</div>
+</div>
+<div id="outline-container-gotcha-import-paths" class="outline-3">
+<h3 id="gotcha-import-paths"><span class="section-number-3">8.7.</span> Python Import Path Changes</h3>
+<div class="outline-text-3" id="text-gotcha-import-paths">
+<p>
+If upstream renames the top-level Python package (e.g., <code>app</code> → <code>fastapi_app</code>), every file in every downstream fork that imports from <code>app</code> breaks.  This is a cascading failure across the entire hierarchy.
+</p>
+
+<p>
+<b>Mitigation</b>:
+</p>
+<ul class="org-ul">
+<li>This is one case where talking to upstream matters.  If you're building an org's infrastructure on top of a template, consider opening an issue or PR that establishes the top-level package name as a stable API.</li>
+<li>If you can't prevent it, maintain a thin compatibility shim (<code>app/__init__.py</code> that re-exports from <code>fastapi_app</code>) in the org fork to give teams time to migrate.  Remove the shim after a transition period.</li>
+</ul>
+</div>
+</div>
+</div>
+<div id="outline-container-general-challenges" class="outline-2">
+<h2 id="general-challenges"><span class="section-number-2">9.</span> General Challenges and How to Address Them&#xa0;&#xa0;&#xa0;<span class="tag"><span class="challenges">challenges</span></span></h2>
+<div class="outline-text-2" id="text-general-challenges">
+<p>
+Beyond specific gotchas, there are broader organizational and technical challenges that arise when implementing pattern inheritance.
+</p>
+</div>
+<div id="outline-container-challenge-merge-conflicts" class="outline-3">
+<h3 id="challenge-merge-conflicts"><span class="section-number-3">9.1.</span> Merge Conflict Accumulation</h3>
+<div class="outline-text-3" id="text-challenge-merge-conflicts">
+<p>
+The longer you wait between upstream syncs, the harder they get.  If you sync monthly, you're merging a month of upstream changes against a month of org changes.  Conflicts that would have been trivial in isolation become tangled messes when batched.
+</p>
+
+<p>
+<b>The fix is cadence.</b>  Set a regular sync schedule &#x2013; weekly or biweekly &#x2013; and treat it like any other maintenance task.  Automate the fetch and attempt the merge in CI.  If it succeeds cleanly, auto-merge.  If it conflicts, create a PR for human review.  The key is <b>detecting</b> divergence early, even if you don't resolve it immediately.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-mermaid">graph LR
+    subgraph "Sync Cadence"
+        direction LR
+        W1[Week 1&lt;br/&gt;3 upstream commits&lt;br/&gt;easy merge ✅] --&gt; W2[Week 2&lt;br/&gt;5 upstream commits&lt;br/&gt;easy merge ✅]
+        W2 --&gt; W3[Week 3&lt;br/&gt;2 upstream commits&lt;br/&gt;1 conflict ⚠️]
+        W3 --&gt; W4[Week 4&lt;br/&gt;4 upstream commits&lt;br/&gt;easy merge ✅]
+    end
+</pre>
+</div>
+
+<p>
+Compare this to syncing quarterly, where you'd face 14 upstream commits in a single merge with compounding conflicts.
+</p>
+</div>
+</div>
+<div id="outline-container-challenge-fork-drift" class="outline-3">
+<h3 id="challenge-fork-drift"><span class="section-number-3">9.2.</span> Fork Drift and Staleness</h3>
+<div class="outline-text-3" id="text-challenge-fork-drift">
+<p>
+Drift looks like a social problem &#x2013; teams fork the org template, build their service, never sync again, and six months later the fork is frozen at the version from the day they started<sup><a id="fnr.12" class="footref" href="https://www.chiply.dev/#fn.12" role="doc-backlink">12</a></sup>.  The service still runs, so nobody notices.
+</p>
+
+<p>
+Frame it as a <b>vulnerability management</b> problem instead, because that's what it actually is.  A stale Tier 3 fork is a service silently carrying every CVE that's been patched in the org template since the last sync.  "47 commits behind" is a number that no engineer will act on; "missing 3 advisories from the last 60 days, including a high-severity auth bypass" is.
+</p>
+
+<p>
+<b>Solutions</b>:
+</p>
+<ul class="org-ul">
+<li><b>Advisory-aware staleness detection</b>: a CI job that doesn't just count missing commits but cross-references them against the org template's changelog and the upstream's GHSA / OSV feed.  Surface security-relevant gaps independently from the general freshness number.</li>
+<li><b>Freshness SLO with escalation</b>: set a policy ("no team fork more than N weeks behind <code>stable</code>", "zero open security-channel releases") and enforce it by opening a tracking issue with an owner &#x2013; not a dashboard nobody reads, and not a CI warning that scrolls past.</li>
+<li><b>Sync sprints</b> as a fallback for general-cohort drift, but never as the only mechanism for security drift.</li>
+</ul>
+
+<p>
+A GitHub Action to automate staleness detection looks like this:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-yaml"># .github/workflows/upstream-sync-check.yml
+name: Check Upstream Sync
+on:
+  schedule:
+    - cron: '0 9 * * 1'  # Every Monday at 9am
+  workflow_dispatch:
+
+jobs:
+  check-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch upstream
+        run: |
+          git remote add upstream https://github.com/tiangolo/full-stack-fastapi-template.git
+          git fetch upstream
+      - name: Check divergence
+        run: |
+          BEHIND=$(git rev-list --count HEAD..upstream/main)
+          if [ "$BEHIND" -gt 0 ]; then
+            echo "::warning::Org fork is $BEHIND commits behind upstream"
+          fi
+</pre>
+</div>
+
+<p>
+Run the same pattern on team forks, checking against the org template.
+</p>
+</div>
+</div>
+<div id="outline-container-challenge-governance" class="outline-3">
+<h3 id="challenge-governance"><span class="section-number-3">9.3.</span> Governance: Who Decides What Goes in the Org Fork?</h3>
+<div class="outline-text-3" id="text-challenge-governance">
+<p>
+Because the org fork is shared infrastructure for every team, a bad change &#x2013; a poorly configured middleware, a broken migration, a dependency bump with a subtle regression &#x2013; can propagate to every service that syncs.
+</p>
+
+<p>
+Clear ownership and review processes are essential:
+</p>
+
+<ul class="org-ul">
+<li><b>Dedicated owners</b>: The platform team owns the org fork.  Changes require review from at least one platform engineer, with branch protection and signed commits enforced.  Two-person review for anything touching auth, crypto, or session lifecycle.</li>
+<li><b>Change classification</b>: Not every upstream change needs to be merged.  Evaluate each upstream release for relevance and risk, and tag releases accordingly (security / patch / minor / major).</li>
+<li><b>Changelog</b>: Maintain a changelog that translates upstream changes into org-relevant context.  "Upstream upgraded SQLAlchemy to 2.1.  This changes how async sessions are created.  If you've customized session creation, see migration guide."</li>
+<li><b>Semantic commit prefixes</b>: Prefix commits to distinguish org customizations from upstream merges (<code>org:</code> vs <code>upstream:</code>).  When a merge conflict shows up, you immediately know whether the conflicting change is one you own or one you inherited.</li>
+</ul>
+</div>
+<div id="outline-container-orgec4f175" class="outline-4">
+<h4 id="orgec4f175"><span class="section-number-4">9.3.1.</span> Tiered rollout, not "a canary"</h4>
+<div class="outline-text-4" id="text-9-3-1">
+<p>
+A single low-traffic canary service is enough to prove the template still boots; it is not enough to prove a connection-pool resize, a TLS change, or an OpenTelemetry SDK bump will survive a high-QPS payments service.  Roll Tier 2 changes out in cohorts:
+</p>
+
+<ol class="org-ol">
+<li><b>Cohort 0 &#x2013; canary.</b>  A real but low-traffic service the platform team owns.  Soak for 24 hours minimum.</li>
+<li><b>Cohort 1 &#x2013; low-criticality services.</b>  Internal tools, batch jobs, anything not in the customer request path.  Soak for several days.</li>
+<li><b>Cohort 2 &#x2013; general fleet.</b>  Most services.  Auto-merge PRs against team forks.</li>
+<li><b>Cohort 3 &#x2013; Tier 0 services.</b>  Auth, payments, identity, anything paged on.  Manual change-review only, never auto-merged.</li>
+</ol>
+
+<p>
+Define rollback criteria up front (error rate, latency p99, saturation) and tie them to your existing SLO monitoring.  A bad merge that already shipped to Cohort 1 shouldn't require human judgement to roll back from Cohort 2.
+</p>
+</div>
+</div>
+<div id="outline-container-orgab77fe4" class="outline-4">
+<h4 id="orgab77fe4"><span class="section-number-4">9.3.2.</span> Release channels and rollback</h4>
+<div class="outline-text-4" id="text-9-3-2">
+<p>
+Have the org fork ship <b>tagged releases</b>, not a moving <code>main</code> target, and have teams pin to tags.  Steal Debian's pattern: a <code>stable</code> channel with monthly tags, and a <code>security</code> channel for cherry-picked CVE fixes against the last stable tag.  This decouples freshness from stability &#x2013; a team can stay on <code>stable v2.3</code> for a quarter and still receive <code>v2.3.1-security.1</code> when an upstream auth fix lands.
+</p>
+
+<p>
+Rollback is the part most fork-based-template posts skip and it is the part that bites hardest.  Once a team has merged a bad org-template release and layered a week of domain code on top, <code>git revert</code> is non-trivial and may conflict with that domain code.  Two practices make this survivable:
+</p>
+
+<ul class="org-ul">
+<li><b>Feature-flag risky template changes.</b>  If the org fork swaps the connection pool implementation, gate it on an env var so a rollback is a config change, not a merge.</li>
+<li><b>Document an emergency revert procedure per release.</b>  "If you need to roll back v2.4.0, here is the exact merge commit to revert and the known conflicts you'll see."  Do this work once at release time, not at 3am during an incident.</li>
+</ul>
+</div>
+</div>
+</div>
+<div id="outline-container-challenge-too-customized" class="outline-3">
+<h3 id="challenge-too-customized"><span class="section-number-3">9.4.</span> The "Too Customized to Merge" Problem</h3>
+<div class="outline-text-3" id="text-challenge-too-customized">
+<p>
+Sometimes a team's service diverges so far from the template that merging org-template updates becomes more work than it's worth.  The payments service has rewritten the entire database layer to use event sourcing.  The notifications service has replaced FastAPI's routing with a custom message broker integration.  At this point, the fork relationship is a liability, not an asset.
+</p>
+
+<p>
+This is fine, and it should be a normal part of the lifecycle, not a stigmatised escape hatch.  Not every service needs to stay on the fork.  When a service has genuinely unique requirements that make it architecturally different from the template, detach it:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-bash"># Remove the org-template remote
+git remote remove org-template
+
+# Delete the mirror branch
+git branch -D org-template-mirror
+</pre>
+</div>
+
+<p>
+To make detachment a normal part of service lifecycle rather than a stigmatized escape hatch, define clear criteria:
+</p>
+
+<ul class="org-ul">
+<li>If merging org-template updates has required manual conflict resolution in more than 50% of the last 10 syncs, consider detaching.</li>
+<li>If the service has replaced more than 30% of the template's files with custom implementations, consider detaching.</li>
+<li>If the service's architecture has diverged from the template's assumptions (different database, different auth model, different deployment target), detach.</li>
+</ul>
+
+<p>
+Explicitly detaching is better than maintaining a fiction of inheritance that creates merge conflicts without delivering value.  The fork hierarchy should be opt-in, not mandatory.
+</p>
+</div>
+</div>
+<div id="outline-container-challenge-testing" class="outline-3">
+<h3 id="challenge-testing"><span class="section-number-3">9.5.</span> Testing at the Tier 2 Boundary</h3>
+<div class="outline-text-3" id="text-challenge-testing">
+<p>
+The critical gap is the org fork's CI.  Upstream tests the template in isolation; team forks test their service.  Without strong tests at Tier 2, broken upstream merges silently propagate to every team.  In addition to the obvious unit and integration tests, write <b>contract tests</b> that exercise the interfaces team forks depend on &#x2013; startup hooks, middleware ordering, session lifecycle &#x2013; so a refactor that quietly changes a hook contract fails in a Tier 2 PR rather than in a team's production deploy.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-alternatives" class="outline-2">
+<h2 id="alternatives"><span class="section-number-2">10.</span> Alternatives to Pattern Inheritance&#xa0;&#xa0;&#xa0;<span class="tag"><span class="alternatives">alternatives</span></span></h2>
+<div class="outline-text-2" id="text-alternatives">
+<p>
+Forking is not the only way to solve the "consistent service patterns" problem.  Here are the main alternatives, with trade-offs:
+</p>
+</div>
+<div id="outline-container-alt-monorepo" class="outline-3">
+<h3 id="alt-monorepo"><span class="section-number-3">10.1.</span> Monorepo with Shared Libraries</h3>
+<div class="outline-text-3" id="text-alt-monorepo">
+<p>
+Instead of forks, put all services in a single repository with shared libraries for common patterns:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-nil">monorepo/
+├── libs/
+│   ├── fastapi-common/     # Shared middleware, auth, config
+│   ├── db-common/          # SQLAlchemy setup, session management
+│   └── observability/      # OpenTelemetry, logging
+├── services/
+│   ├── payments/
+│   ├── inventory/
+│   └── notifications/
+└── templates/
+    └── service-scaffold/   # Cookiecutter for new services
+</pre>
+</div>
+
+<p>
+<b>Pros</b>: Atomic changes across services and libraries, no merge conflicts, single CI pipeline, easy refactoring.
+</p>
+
+<p>
+<b>Cons</b>: Requires monorepo tooling (<a href="https://bazel.build/">Bazel</a>, Pants, Nx)<sup><a id="fnr.13" class="footref" href="https://www.chiply.dev/#fn.13" role="doc-backlink">13</a></sup>, CI complexity scales with repo size, teams lose autonomy over their release cycle, doesn't inherit from community templates.
+</p>
+
+<p>
+<b>Best for</b>: Organizations with strong platform teams and existing monorepo infrastructure.
+</p>
+</div>
+</div>
+<div id="outline-container-alt-template-generators" class="outline-3">
+<h3 id="alt-template-generators"><span class="section-number-3">10.2.</span> Template Generators with Post-Generation Updates</h3>
+<div class="outline-text-3" id="text-alt-template-generators">
+<p>
+Tools like <a href="https://github.com/cruft/cruft">cruft</a> (built on top of Cookiecutter) solve the "snapshot problem" by tracking which template version was used to generate a project and offering an update mechanism<sup><a id="fnr.14" class="footref" href="https://www.chiply.dev/#fn.14" role="doc-backlink">14</a></sup>:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-bash"># Generate project from template
+cruft create https://github.com/acme-corp/fastapi-template
+
+# Later, update to latest template version
+cruft update
+</pre>
+</div>
+
+<p>
+<code>cruft update</code> computes the diff between the template version you generated from and the current version, then applies that diff to your project.
+</p>
+
+<p>
+<b>Pros</b>: No Git fork management, works with any Cookiecutter template, clear diffing between template versions.
+</p>
+
+<p>
+<b>Cons</b>: Updates are one-way (no pushing changes back to the template), conflicts are handled at the file level (less granular than Git), doesn't compose into a multi-tier hierarchy as naturally.
+</p>
+
+<p>
+<b>Best for</b>: Organizations that want template inheritance without the Git overhead.
+</p>
+</div>
+</div>
+<div id="outline-container-alt-idp" class="outline-3">
+<h3 id="alt-idp"><span class="section-number-3">10.3.</span> Internal Developer Platforms (Backstage, Port, Humanitec)</h3>
+<div class="outline-text-3" id="text-alt-idp">
+<p>
+Platforms like <a href="https://backstage.io/">Backstage</a> provide service scaffolding as a feature of a broader developer portal:
+</p>
+
+<ul class="org-ul">
+<li>Service catalog with templates</li>
+<li>One-click service creation from "golden path" templates</li>
+<li>Built-in CI/CD integration</li>
+<li>Plugin ecosystem for org-specific features</li>
+</ul>
+
+<p>
+<b>Pros</b>: Higher-level abstraction, UI-driven, integrates service creation with service management, good for organizations with many non-expert users.
+</p>
+
+<p>
+<b>Cons</b>: Heavy infrastructure (Backstage itself is a significant service to maintain)<sup><a id="fnr.15" class="footref" href="https://www.chiply.dev/#fn.15" role="doc-backlink">15</a></sup>, templates are still snapshots (no inheritance), vendor-specific if using a commercial platform.
+</p>
+
+<p>
+<b>Best for</b>: Large organizations (500+ engineers) with dedicated platform teams.
+</p>
+</div>
+</div>
+<div id="outline-container-alt-package-composition" class="outline-3">
+<h3 id="alt-package-composition"><span class="section-number-3">10.4.</span> Package-Based Composition</h3>
+<div class="outline-text-3" id="text-alt-package-composition">
+<p>
+Instead of inheriting an entire project template, publish your patterns as installable packages:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"># In your service's requirements.txt
+acme-fastapi-core==2.3.0    # Auth, middleware, config
+acme-db-common==1.5.0        # SQLAlchemy setup, migrations base
+acme-observability==3.1.0    # OpenTelemetry, structured logging
+</pre>
+</div>
+
+<p>
+Teams install these packages and compose their service from them:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python">from acme_fastapi_core import create_app, configure_auth
+from acme_db_common import get_async_session, Base
+from acme_observability import setup_tracing
+
+app = create_app()
+configure_auth(app)
+setup_tracing(app)
+</pre>
+</div>
+
+<p>
+<b>Pros</b>: Versioned dependencies with <a href="https://semver.org/">semantic versioning</a>, teams can pin to specific versions, no merge conflicts, standard package management.
+</p>
+
+<p>
+<b>Cons</b>: Requires extracting patterns into well-designed APIs (significant upfront investment), doesn't provide project structure (only runtime patterns), teams still need a scaffold for the "rest" of the project.
+</p>
+
+<p>
+<b>Best for</b>: Organizations with mature platform teams that can invest in library design.
+</p>
+</div>
+</div>
+<div id="outline-container-comparison-matrix" class="outline-3">
+<h3 id="comparison-matrix"><span class="section-number-3">10.5.</span> Comparison Matrix</h3>
+<div class="outline-text-3" id="text-comparison-matrix">
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Approach</th>
+<th scope="col" class="org-left">Inherits from community</th>
+<th scope="col" class="org-left">Multi-tier</th>
+<th scope="col" class="org-left">Merge overhead</th>
+<th scope="col" class="org-left">Upfront investment</th>
+<th scope="col" class="org-left">Best scale</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">Fork hierarchy</td>
+<td class="org-left">Yes</td>
+<td class="org-left">Yes</td>
+<td class="org-left">Medium</td>
+<td class="org-left">Low</td>
+<td class="org-left">5-50 services</td>
+</tr>
+
+<tr>
+<td class="org-left">Monorepo</td>
+<td class="org-left">No</td>
+<td class="org-left">N/A</td>
+<td class="org-left">None</td>
+<td class="org-left">High</td>
+<td class="org-left">50+ services</td>
+</tr>
+
+<tr>
+<td class="org-left">cruft / template generators</td>
+<td class="org-left">Partial</td>
+<td class="org-left">No</td>
+<td class="org-left">Low</td>
+<td class="org-left">Low</td>
+<td class="org-left">5-20 services</td>
+</tr>
+
+<tr>
+<td class="org-left">Internal developer platform</td>
+<td class="org-left">No</td>
+<td class="org-left">No</td>
+<td class="org-left">None</td>
+<td class="org-left">Very high</td>
+<td class="org-left">100+ engineers</td>
+</tr>
+
+<tr>
+<td class="org-left">Package composition</td>
+<td class="org-left">No</td>
+<td class="org-left">N/A</td>
+<td class="org-left">None</td>
+<td class="org-left">High</td>
+<td class="org-left">20+ services</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+The fork hierarchy occupies a sweet spot: low upfront investment, inherits from community work, and scales to a meaningful number of services before the merge overhead becomes a bottleneck.  For most mid-sized engineering organizations (50-500 engineers, 5-50 services on a common stack), it's the right starting point<sup><a id="fnr.16" class="footref" href="https://www.chiply.dev/#fn.16" role="doc-backlink">16</a></sup>.
+</p>
+
+<p>
+These approaches aren't mutually exclusive.  Mature organizations often combine package-based composition for runtime patterns (auth, observability, database utilities) with a fork hierarchy for project structure (directory layout, CI pipelines, deployment manifests, Dockerfile conventions).  The fork gives you the scaffold; the packages give you the runtime behavior.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-conclusion" class="outline-2">
+<h2 id="conclusion"><span class="section-number-2">11.</span> Conclusion&#xa0;&#xa0;&#xa0;<span class="tag"><span class="conclusion">conclusion</span></span></h2>
+<div class="outline-text-2" id="text-conclusion">
+<p>
+A fork hierarchy is a tax you pay weekly so that the next CVE in your auth library is one merge for your platform team and <code>N</code> trivial merges for service teams, instead of <code>N</code> independent rediscoveries followed by <code>N</code> different fixes.  It only pays off if you're honest about the conditions: pin to signed upstream tags, ship tagged Tier 2 releases with rollback playbooks, treat fork drift as a vulnerability-management failure rather than a social one, and let services detach when they've outgrown the template.  Get those right and the workflow earns its keep.  Skip them and you've just built a slow vendoring pipeline with extra steps.
+</p>
+</div>
+</div>
+<div id="outline-container-tldr" class="outline-2">
+<h2 id="tldr"><span class="section-number-2">12.</span> TLDR&#xa0;&#xa0;&#xa0;<span class="tag"><span class="platformEngineering">platformEngineering</span>&#xa0;<span class="templates">templates</span></span></h2>
+<div class="outline-text-2" id="text-tldr">
+<p>
+Generate a TLDR for this document that will be displayed at the top of the static-site version of this document.  Include internal org links to headings in this document where relevant. Org links look like this, regardless of the level of nesting: <a href="https://www.chiply.dev/#footnotes">Footnotes</a>.  Do not use any bullets for the explanation, but you can use line breaks to help with readability.  Be verbose and describe as many sections as possible.  Don't forge the org links!  The links should be evenly dispersed in the text you produce.  CRITICAL &#x2013; you must get the link format correct.  The template for the ref part of the link is simply an asterisk with the header name.  Do not include tags in the links
+</p>
+
+
+
+
+
+<p>
+Most engineering organizations eventually face a consistency crisis: dozens of services, each built differently, each carrying its own opinions about authentication, logging, database access, and deployment. This post introduces <i>pattern inheritance</i> — a <a href="https://www.chiply.dev/#three-tier-hierarchy">three-tier fork hierarchy</a> that turns open-source community templates into living, evolvable organizational standards.
+</p>
+
+<p>
+The core problem is <a href="https://www.chiply.dev/#the-problem">service proliferation without standards</a>. When every team builds from scratch, you get compounding costs in onboarding, operations, security, and upgrades. The natural instinct is to write documentation, but documentation decays. What you actually need is running code that embodies your standards.
+</p>
+
+<p>
+Using a <a href="https://www.chiply.dev/#the-running-example">FastAPI + async Postgres stack</a> as a concrete example, the post shows how a seemingly simple technology choice requires dozens of interlocking decisions — async driver, ORM, migrations, connection pooling, config management, and testing — that are difficult to get right in isolation. The open-source community has already solved much of this through <a href="https://www.chiply.dev/#reaching-for-templates">battle-tested templates</a> like tiangolo's full-stack-fastapi-template and various Cookiecutter scaffolds, but cloning or generating from these templates creates a point-in-time snapshot that immediately begins drifting from its source.
+</p>
+
+<p>
+The key insight is that <a href="https://www.chiply.dev/#why-fork-not-clone">forking preserves a relationship</a> between your code and its origin, while cloning severs it. A fork maintains an upstream remote that enables standard Git operations — fetch and merge — to pull improvements downstream over time. The mental model is inheritance in the object-oriented sense: you override specific behaviors while continuing to receive updates to the base implementation.
+</p>
+
+<p>
+The recommended architecture is a <a href="https://www.chiply.dev/#three-tier-hierarchy">three-tier fork hierarchy</a>: Tier 1 is the community upstream template you never modify directly; Tier 2 is your <a href="https://www.chiply.dev/#tier-2">organization fork</a> where your platform team applies org-wide opinions like OIDC authentication, OpenTelemetry configuration, Vault integration, and custom CI/CD pipelines; Tier 3 consists of <a href="https://www.chiply.dev/#tier-3">team forks</a> where individual services add their domain-specific business logic. Improvements at any tier flow downstream through standard Git merges.
+</p>
+
+<p>
+The post provides a detailed <a href="https://www.chiply.dev/#setting-up-the-hierarchy">step-by-step setup guide</a>, including a mirror-branch strategy that maintains a clean <code>upstream-mirror</code> branch for tracking the community template exactly, while <code>main</code> carries organizational customizations. A critical principle runs throughout: keep your diff small, prefer additive changes over modifications, and document every divergence in an <code>ORG_CHANGES.md</code> manifest that serves as your merge conflict playbook.
+</p>
+
+<p>
+Several <a href="https://www.chiply.dev/#gotchas-fork-compatibility">specific gotchas</a> can break fork compatibility: file renames that Git fails to detect, dependency version conflicts (especially in lock files), entrypoint and startup sequence refactors, database migration conflicts caused by Alembic's linear revision chain, CI/CD pipeline divergence, Docker and infrastructure file conflicts, and Python import path changes. Each gotcha comes with concrete mitigation strategies — from layered dependency files and lifecycle hook patterns to Alembic branch labels and Docker Compose override files.
+</p>
+
+<p>
+Beyond the technical gotchas, the post addresses <a href="https://www.chiply.dev/#general-challenges">broader organizational challenges</a>. <a href="https://www.chiply.dev/#challenge-merge-conflicts">Merge conflict accumulation</a> is solved through regular sync cadence — weekly or biweekly — because small, frequent merges are always easier than large, infrequent ones. <a href="https://www.chiply.dev/#challenge-fork-drift">Fork drift and staleness</a> is the biggest social risk, addressed through automated staleness detection via CI jobs, org-wide sync sprints, and freshness SLOs. <a href="https://www.chiply.dev/#challenge-governance">Governance</a> requires dedicated platform team ownership, change classification, staged rollouts via canary services, and semantic commit prefixes. The post also honestly addresses <a href="https://www.chiply.dev/#challenge-too-customized">the "too customized to merge" problem</a>, providing clear criteria for when a service should detach from the fork hierarchy entirely. Finally, <a href="https://www.chiply.dev/#challenge-testing">testing at the Tier 2 boundary</a> is essential — particularly robust CI on the org fork, which acts as the immune system for your entire service fleet.
+</p>
+
+<p>
+The post concludes with a thorough evaluation of <a href="https://www.chiply.dev/#alternatives">alternatives</a> — monorepos with shared libraries, template generators like cruft, internal developer platforms like Backstage, and package-based composition — presented in a comparison matrix. The fork hierarchy occupies a sweet spot of low upfront investment and community inheritance that suits most mid-sized organizations with 5–50 services on a common stack, and it composes well with package-based approaches for runtime behavior.
+</p>
+</div>
+</div>
+<div id="footnotes">
+<h2 class="footnotes">Footnotes: </h2>
+<div id="text-footnotes">
+
+<div class="footdef"><sup><a id="fn.1" class="footnum" href="https://www.chiply.dev/#fnr.1" role="doc-backlink">1</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+This inflection point often arrives earlier than you'd think.  At startups, it can happen at 15-20 engineers.  At larger companies spinning up new product lines, it happens the moment a second team adopts the same tech stack.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.2" class="footnum" href="https://www.chiply.dev/#fnr.2" role="doc-backlink">2</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+There's a well-known pattern in engineering orgs where internal documentation is enthusiastically written during a "documentation sprint," links are shared in Slack, and within six months the docs are out of date and actively misleading.  The half-life of an internal wiki page that isn't enforced by automation is roughly 3-6 months.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.3" class="footnum" href="https://www.chiply.dev/#fnr.3" role="doc-backlink">3</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+The async requirement is non-trivial.  Synchronous database access in a FastAPI service blocks the event loop, which under load means a single slow query can stall every concurrent request.  Getting async right involves understanding <code>asyncpg</code>'s connection pool semantics, SQLAlchemy's async session lifecycle, and the subtle ways <code>await</code> points interact with transaction boundaries.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.4" class="footnum" href="https://www.chiply.dev/#fnr.4" role="doc-backlink">4</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Note that GitHub Free and Team plans cannot fork a public repository into a private one.  GitLab allows changing fork visibility.  If you need a private org fork of a public template, the workaround is <code>git clone</code> + manual remote setup &#x2013; you lose GitHub's fork-tracking UI, but the git-level upstream relationship is preserved.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.5" class="footnum" href="https://www.chiply.dev/#fnr.5" role="doc-backlink">5</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+The analogy isn't perfect.  In OOP, a subclass automatically inherits method changes from its parent at compile/runtime.  In fork-based inheritance, you must explicitly merge.  This is actually a feature &#x2013; automatic inheritance of breaking changes in production infrastructure would be terrifying.  The manual merge step is your review gate.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.6" class="footnum" href="https://www.chiply.dev/#fnr.6" role="doc-backlink">6</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+If upstream goes dormant, the org fork effectively becomes the new upstream.  This is actually fine &#x2013; you've already been applying org opinions, so you just stop syncing.  The main loss is community-sourced improvements and bug fixes.  Monitor upstream activity and have a plan for the eventuality.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.7" class="footnum" href="https://www.chiply.dev/#fnr.7" role="doc-backlink">7</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+If your organization doesn't have a platform or infrastructure team, this role can be filled by a rotating "template maintainer" responsibility, similar to how some teams rotate on-call duties.  What matters is that someone is explicitly accountable for the org fork's health.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.8" class="footnum" href="https://www.chiply.dev/#fnr.8" role="doc-backlink">8</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+An alternative to the two-branch strategy is to use tags on the upstream remote's commits.  Some teams prefer <code>git fetch upstream &amp;&amp; git merge upstream/main</code> directly into their <code>main</code> branch without a mirror.  This works but makes it harder to see a clean diff of "our changes vs. upstream" since the merge history interleaves org and upstream commits.  The mirror branch keeps these concerns separated.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.9" class="footnum" href="https://www.chiply.dev/#fnr.9" role="doc-backlink">9</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Git's rename detection uses a similarity heuristic.  By default, it considers a file renamed if the new file is at least 50% similar to the deleted file.  When your org fork has heavily modified a file, the similarity drops below this threshold and Git treats it as a delete + create rather than a rename.  The <code>rename-threshold</code> flag lowers this bar.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.10" class="footnum" href="https://www.chiply.dev/#fnr.10" role="doc-backlink">10</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+The correct approach to lock file conflicts is almost always: accept one side entirely (usually upstream's), then regenerate the lock file with your dependency overrides applied.  Never attempt a three-way merge on a lock file &#x2013; the format isn't designed for it and the result will be subtly corrupted.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.11" class="footnum" href="https://www.chiply.dev/#fnr.11" role="doc-backlink">11</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+This is Alembic-specific, but the same class of problem exists with any linear migration system: Django migrations, Flyway, Liquibase.  The general solution is always some form of migration namespacing or branching.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.12" class="footnum" href="https://www.chiply.dev/#fnr.12" role="doc-backlink">12</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+This mirrors a well-studied pattern in open source: "fork and forget."  Studies of GitHub forks show that the vast majority of forks never sync with upstream after the initial fork.  The same dynamic plays out inside organizations unless you actively counteract it.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.13" class="footnum" href="https://www.chiply.dev/#fnr.13" role="doc-backlink">13</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Google (Bazel), Meta (Buck), and Twitter (Pants) all invested enormous engineering effort into making monorepos work at scale.  Without that level of build system investment, monorepos tend to degrade into "monoliths with directory boundaries" where CI takes 45 minutes and a bad commit blocks every team.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.14" class="footnum" href="https://www.chiply.dev/#fnr.14" role="doc-backlink">14</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+<code>cruft</code> stores a <code>.cruft.json</code> file in your project that records the template URL, the commit hash it was generated from, and the template variables used.  Running <code>cruft update</code> diffs between the recorded commit and the template's current HEAD, then applies the diff as a patch.  It's clever, but patches are less forgiving than Git merges when conflicts arise.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.15" class="footnum" href="https://www.chiply.dev/#fnr.15" role="doc-backlink">15</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Backstage is itself a React application with a PostgreSQL backend, a plugin architecture, and its own deployment requirements.  The irony of needing to deploy and maintain a complex service just to help teams deploy and maintain their services is not lost on most platform engineers who've tried it.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.16" class="footnum" href="https://www.chiply.dev/#fnr.16" role="doc-backlink">16</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+These aren't hard boundaries.  The "best scale" column reflects where each approach's trade-offs are most favorable.  A fork hierarchy can work at 100+ services if you invest in tooling, and a monorepo can work at 5 services if you're already using monorepo tooling for other reasons.  Choose based on your existing infrastructure and team capabilities, not just service count.
+</p></div></div>
+
+
+</div>
+</div>

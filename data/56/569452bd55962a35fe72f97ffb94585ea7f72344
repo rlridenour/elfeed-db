@@ -1,0 +1,268 @@
+
+
+<div id="outline-container-about" class="outline-2">
+<h2 id="about"><span class="section-number-2">1.</span> About&#xa0;&#xa0;&#xa0;<span class="tag"><span class="publicHealth">publicHealth</span>&#xa0;<span class="cdc">cdc</span>&#xa0;<span class="dataviz">dataviz</span>&#xa0;<span class="interactive">interactive</span></span></h2>
+<div class="outline-text-2" id="text-about">
+
+<div id="orgad15f2a" class="figure">
+<p><img src="https://www.chiply.dev/images/zip-health-profile-banner.jpeg" alt="zip-health-profile-banner.jpeg" />
+</p>
+<p><span class="figure-number">Figure 1: </span>JPEG produced with <a href="https://openai.com/index/introducing-4o-image-generation/">DALL-E 4o</a></p>
+</div>
+
+<p>
+Public health statistics are usually reported at the national or state level, but they obscure enormous local variation.  This post uses the CDC's PLACES program &#x2013; 40+ health measures at ZIP code level across ~30,000 ZIPs &#x2013; to show how health outcomes are hyperlocal, with two adjacent ZIP codes sometimes differing more than two states.
+</p>
+</div>
+</div>
+<div id="outline-container-tldr" class="outline-2">
+<h2 id="tldr"><span class="section-number-2">2.</span> TLDR&#xa0;&#xa0;&#xa0;<span class="tag"><span class="tldr">tldr</span></span></h2>
+<div class="outline-text-2" id="text-tldr">
+<p>
+The CDC measures 40+ health indicators at ZIP code level — obesity, diabetes, depression, smoking, blood pressure, and more — for virtually every ZIP in the US. Enter your ZIP code below to see how your neighborhood compares to the national median on a radar chart. The headline finding: health outcomes are hyperlocal. Two adjacent ZIP codes can differ more than two states.
+</p>
+</div>
+</div>
+<div id="outline-container-introduction" class="outline-2">
+<h2 id="introduction"><span class="section-number-2">3.</span> Introduction&#xa0;&#xa0;&#xa0;<span class="tag"><span class="cdc">cdc</span>&#xa0;<span class="places">places</span>&#xa0;<span class="health">health</span>&#xa0;<span class="zip">zip</span>&#xa0;<span class="interactive">interactive</span></span></h2>
+<div class="outline-text-2" id="text-introduction">
+<p>
+Public health statistics are usually reported at the national or state level. "30% of American adults have high blood pressure." "The obesity rate is rising." These aggregates are real, but they obscure enormous local variation. The neighborhood where you grew up, where you work, and where you live now shapes your health in ways that national averages can't capture.
+</p>
+
+<p>
+The CDC's PLACES program changes that. Every year, CDC combines the Behavioral Risk Factor Surveillance System (BRFSS) survey with small-area estimation models to produce 40+ health measures at the ZIP code level. The 2023 release covers 29,983 US ZIP Code Tabulation Areas (ZCTAs) — essentially complete coverage of the country's populated ZIP codes.
+</p>
+
+<p>
+The measures span the full spectrum: chronic disease outcomes (diabetes, heart disease, stroke), health behaviors (smoking, physical inactivity, binge drinking), preventive care use (mammograms, dental visits, checkups), mental health (depression, poor mental health days), disability status, and health-related social needs (food insecurity, housing insecurity, lack of transportation).
+</p>
+
+<p>
+This post lets you explore that landscape. The interactive section below pulls your ZIP code's data directly from the CDC API.
+</p>
+</div>
+</div>
+<div id="outline-container-zip-explorer" class="outline-2">
+<h2 id="zip-explorer"><span class="section-number-2">4.</span> Explore Your ZIP Code&#xa0;&#xa0;&#xa0;<span class="tag"><span class="interactive">interactive</span>&#xa0;<span class="dataviz">dataviz</span></span></h2>
+<div class="outline-text-2" id="text-zip-explorer">
+<p>
+Enter any US ZIP code to see its health profile compared to the national median across 12 key measures. Data comes directly from the CDC PLACES API in real time.
+</p>
+
+<style>
+  .zip-lookup-row {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    flex-wrap: wrap;
+    margin: 1.2rem 0 0.5rem;
+  }
+  #zip-input {
+    font-family: inherit;
+    font-size: 1rem;
+    padding: 0.45rem 0.75rem;
+    border: 1px solid var(--gray-6, #ccc);
+    border-radius: 4px;
+    width: 11rem;
+    background: var(--surface-2, #f8f8f8);
+    color: inherit;
+  }
+  #zip-lookup-btn {
+    font-family: inherit;
+    font-size: 0.95rem;
+    padding: 0.45rem 1.1rem;
+    border: 1px solid var(--gray-6, #ccc);
+    border-radius: 4px;
+    cursor: pointer;
+    background: var(--blue-6, #4D96FF);
+    color: white;
+  }
+  #zip-lookup-btn:hover { opacity: 0.85; }
+  #zip-status {
+    font-size: 0.88rem;
+    color: var(--gray-7, #666);
+  }
+  #zip-results { margin-top: 0.5rem; }
+</style>
+
+<div class="zip-lookup-row">
+  <input type="text" id="zip-input" placeholder="e.g. 90210" maxlength="5" inputmode="numeric" pattern="\d{5}">
+  <button id="zip-lookup-btn">Look up</button>
+  <span id="zip-status"></span>
+</div>
+<div id="zip-results" style="display:none">
+  <div id="zip-radar" style="width:100%;height:480px"></div>
+</div>
+
+<script>
+(function() {
+  var RADAR_MEASURES = ['OBESITY','DIABETES','DEPRESSION','CSMOKING','BPHIGH','LPA','MHLTH','PHLTH','SLEEP','BINGE','CASTHMA','STROKE'];
+  var MEASURE_LABELS = ['Obesity','Diabetes','Depression','Smoking','High BP','Inactivity','Mental Distress','Physical Distress','Poor Sleep','Binge Drinking','Asthma','Stroke'];
+  var NATIONAL_MEDIANS = {OBESITY:36.7,DIABETES:12.7,DEPRESSION:23.0,CSMOKING:15.0,BPHIGH:37.5,LPA:26.4,MHLTH:16.9,PHLTH:14.5,SLEEP:35.9,BINGE:15.8,CASTHMA:10.7,STROKE:3.9};
+
+  async function lookupZip(zip) {
+    var status = document.getElementById('zip-status');
+    status.textContent = 'Fetching data...';
+    try {
+      var url = "https://data.cdc.gov/resource/qnzd-25i4.json?locationid=" + zip
+        + "&$limit=50&$where=data_value_type='Crude prevalence'"
+        + "&$select=measureid,data_value,short_question_text";
+      var resp = await window.fetch(url);
+      if (!resp.ok) throw new Error('API error ' + resp.status);
+      var data = await resp.json();
+      if (!data.length) {
+        status.textContent = 'No CDC PLACES data found for ZIP ' + zip + '. Try a nearby ZIP.';
+        return;
+      }
+      var zipVals = {};
+      data.forEach(function(row) { zipVals[row.measureid] = parseFloat(row.data_value); });
+
+      var zVals = RADAR_MEASURES.map(function(m) { return zipVals[m] != null ? zipVals[m] : null; });
+      var nVals = RADAR_MEASURES.map(function(m) { return NATIONAL_MEDIANS[m]; });
+
+      var missing = RADAR_MEASURES.filter(function(m) { return zipVals[m] == null; });
+      status.textContent = missing.length ? 'Note: ' + missing.length + ' measures unavailable for this ZIP.' : '';
+
+      document.getElementById('zip-results').style.display = 'block';
+
+      Plotly.react('zip-radar', [
+        {
+          type: 'scatterpolar', r: zVals, theta: MEASURE_LABELS, fill: 'toself',
+          name: 'ZIP ' + zip, line: {color: '#4D96FF'},
+          fillcolor: 'rgba(77,150,255,0.20)',
+          hovertemplate: '%{theta}: <b>%{r:.1f}%</b><extra></extra>'
+        },
+        {
+          type: 'scatterpolar', r: nVals, theta: MEASURE_LABELS, fill: 'toself',
+          name: 'National Median', line: {color: '#E05C2A', dash: 'dot'},
+          fillcolor: 'rgba(224,92,42,0.08)',
+          hovertemplate: '%{theta}: %{r:.1f}% (national median)<extra></extra>'
+        }
+      ], {
+        title: {text: 'ZIP ' + zip + ' vs National Median (%)'},
+        polar: {radialaxis: {visible: true, ticksuffix: '%'}},
+        legend: {orientation: 'h', x: 0, y: -0.15},
+        margin: {t: 60, b: 80, l: 60, r: 60},
+        height: 480
+      });
+    } catch(e) {
+      status.textContent = 'Error: ' + e.message;
+    }
+  }
+
+  document.getElementById('zip-lookup-btn').addEventListener('click', function() {
+    var zip = document.getElementById('zip-input').value.trim();
+    while (zip.length < 5) zip = '0' + zip;
+    if (!/^\d{5}$/.test(zip)) {
+      document.getElementById('zip-status').textContent = 'Please enter a valid 5-digit ZIP code.';
+      return;
+    }
+    lookupZip(zip);
+  });
+  document.getElementById('zip-input').addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') document.getElementById('zip-lookup-btn').click();
+  });
+})();
+</script>
+
+<p>
+The radar shows absolute prevalence rates (percent of adults). A ZIP "inside" the orange national median line on a given measure has lower-than-typical rates for that condition — generally better for disease outcomes, though not always (lower physical inactivity is better; lower preventive care rates are not).
+</p>
+</div>
+</div>
+<div id="outline-container-variation" class="outline-2">
+<h2 id="variation"><span class="section-number-2">5.</span> How Much Does ZIP Code Matter?&#xa0;&#xa0;&#xa0;<span class="tag"><span class="dataviz">dataviz</span>&#xa0;<span class="variation">variation</span></span></h2>
+<div class="outline-text-2" id="text-variation">
+<p>
+Before looking at your specific ZIP, it's worth understanding how much variation exists across US ZIP codes. For each of the 12 measures in the radar chart, this shows the spread from the 10th to 90th percentile across all ZIPs.
+</p>
+
+<div id="zp_variation" class="plotly-plot"></div>
+
+<p>
+The variation is substantial. Obesity ranges from roughly 15% in the lowest-prevalence ZIPs to over 55% in the highest. Depression spans from around 10% to 37%. Even stroke — relatively rare — varies threefold.
+</p>
+
+<p>
+These aren't just statistical artifacts. They reflect real differences in built environment (walkability, food access), socioeconomic stress, healthcare access, and local culture. The 10th-percentile ZIP for obesity is a fundamentally different place to live — in terms of food environment, activity infrastructure, and population health — than the 90th-percentile ZIP.
+</p>
+</div>
+<div id="outline-container-correlation-problem" class="outline-3">
+<h3 id="correlation-problem"><span class="section-number-3">5.1.</span> The correlation problem&#xa0;&#xa0;&#xa0;<span class="tag"><span class="analysis">analysis</span></span></h3>
+<div class="outline-text-3" id="text-correlation-problem">
+<p>
+These conditions don't vary independently. ZIPs with high obesity tend to have high diabetes, high blood pressure, and high rates of physical inactivity. The conditions cluster together because they share upstream causes: poverty, food deserts, limited walkability, limited healthcare access.
+</p>
+
+<p>
+This means a ZIP that looks "bad" on one measure often looks bad on several. And a ZIP that looks healthy on the radar chart across the board usually reflects accumulated advantages: higher incomes, better food environments, more walkable neighborhoods, better access to preventive care.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-scatter" class="outline-2">
+<h2 id="scatter"><span class="section-number-2">6.</span> Obesity and Diabetes: The Strongest Correlation&#xa0;&#xa0;&#xa0;<span class="tag"><span class="dataviz">dataviz</span>&#xa0;<span class="scatter">scatter</span></span></h2>
+<div class="outline-text-2" id="text-scatter">
+<p>
+Of all the correlations in the dataset, obesity and diabetes are the tightest. This scatter plots every ZIP code on both axes.
+</p>
+
+<div id="zp_scatter" class="plotly-plot"></div>
+
+<p>
+The correlation coefficient is approximately 0.90 — among the strongest relationships in social epidemiology. Every point is a ZIP code. The spread around the regression line is real: ZIPs at the same obesity rate can have substantially different diabetes rates, reflecting differences in healthcare access (diagnosis rates), diet quality, and racial composition (some groups have higher diabetes risk at lower BMI).
+</p>
+
+<p>
+The geographic color coding shows regional clustering. Southern ZIPs (red/orange) are concentrated in the upper-right — high obesity, high diabetes. Pacific and Northeast ZIPs (blue, green) tend toward the lower-left.
+</p>
+</div>
+</div>
+<div id="outline-container-all-measures" class="outline-2">
+<h2 id="all-measures"><span class="section-number-2">7.</span> The Full Picture: All 40 Measures&#xa0;&#xa0;&#xa0;<span class="tag"><span class="dataviz">dataviz</span>&#xa0;<span class="cdc">cdc</span>&#xa0;<span class="measures">measures</span></span></h2>
+<div class="outline-text-2" id="text-all-measures">
+<p>
+CDC PLACES covers far more than just the 12 measures in the radar chart. This chart shows the national average crude prevalence for all 40 measures, sorted by value and colored by category.
+</p>
+
+<div id="zp_national_avgs" class="plotly-plot"></div>
+
+<p>
+A few things stand out in the full picture:
+</p>
+
+<ul class="org-ul">
+<li><b>High blood pressure</b> (37.5% median) and <b>obesity</b> (36.7%) are the highest-prevalence chronic conditions — more than one in three adults.</li>
+<li><b>Poor sleep</b> (35.9%) is in the same tier, rarely discussed as a public health crisis despite its scale.</li>
+<li><b>Preventive care gaps</b> are significant: meaningful shares of adults haven't had a dental visit, mammogram, or colorectal cancer screening in the recommended timeframe.</li>
+<li><b>Social determinants</b> (the Health-Related Social Needs category) show that food insecurity, housing insecurity, and lack of transportation affect substantial fractions of ZIP code populations. These are not fringe conditions.</li>
+</ul>
+</div>
+</div>
+<div id="outline-container-data-methods" class="outline-2">
+<h2 id="data-methods"><span class="section-number-2">8.</span> Data and Methods&#xa0;&#xa0;&#xa0;<span class="tag"><span class="data">data</span>&#xa0;<span class="cdc">cdc</span>&#xa0;<span class="methodology">methodology</span></span></h2>
+<div class="outline-text-2" id="text-data-methods">
+<p>
+All data comes from the CDC PLACES 2024 release, using 2023 BRFSS-based estimates (a few measures use 2022 data):
+</p>
+
+<ul class="org-ul">
+<li><b>Dataset:</b> <a href="https://data.cdc.gov/resource/qnzd-25i4">CDC PLACES ZCTA-level data</a> — 40+ measures, ~29,983 ZIP Code Tabulation Areas, all US states</li>
+<li><b>Measure type:</b> "Crude prevalence" — percentage of adults estimated to have each condition or behavior, without age adjustment</li>
+<li><b>Method:</b> CDC uses multilevel regression and poststratification (MRP) to produce small-area estimates from BRFSS survey responses. The model combines local survey data with demographic predictors to generate stable estimates for small geographies like ZIP codes.</li>
+</ul>
+
+<p>
+<b>ZCTA vs ZIP code:</b> Technically, CDC reports data at the ZCTA (ZIP Code Tabulation Area) level. ZCTAs are Census constructs that approximate ZIP codes but aren't identical. The ZIP code you enter is matched to the closest ZCTA; most populated ZIPs have direct ZCTA matches.
+</p>
+
+<p>
+<b>Interactive lookup:</b> The radar chart fetches live data from the CDC SODA API. No data is stored; your ZIP code is sent directly to data.cdc.gov.
+</p>
+
+<p>
+<b>National medians:</b> Computed from the 29,983 ZCTAs with available data for each measure. For the radar chart normalization, the values are: Obesity 36.7%, Diabetes 12.7%, Depression 23.0%, Smoking 15.0%, High BP 37.5%, Physical Inactivity 26.4%, Poor Mental Health 16.9%, Poor Physical Health 14.5%, Poor Sleep 35.9%, Binge Drinking 15.8%, Asthma 10.7%, Stroke 3.9%.
+</p>
+</div>
+</div>

@@ -1,0 +1,180 @@
+<style>
+  h1, sup {
+      font-family: sans-serif;
+  }
+  abbr {
+      font-family: monospace, monospace;
+      font-size: medium;
+ }
+  code {
+      font-family: monospace, monospace;
+      font-size: medium;
+      color: DarkGreen;
+      background-color: BlanchedAlmond;
+      border:1px solid BurlyWood;
+      /* https://htmlcolorcodes.com/color-names/ */
+  }
+  p, a, ul {
+      font-family: sans-serif;
+      font-size: medium;
+  }
+  hr {
+      margin-left: 0%;
+      width: 10%;
+  }
+</style>
+
+
+  <p>The Emacs commands that create a new frame disappoint me.  They
+  create a frame that shares the same set of buffers as the main
+  frame.  I don't think a Tip Of The Day (TOTD) popup should have
+  access to all the buffers in a session.  I want a popup to display
+  some help and be easily dismissed.<sup>1</sup></p>
+
+  <p>That's why I designed my Tip Of The Day to run in a
+  separate Emacs instance.  Instead of invoking the TOTD function
+  directly, Emacs asks the operating system to launch a second Emacs
+  process.  One of the command line switches loads the Lisp file in
+  which the TOTD function is defined, and another runs the function.
+  This is achieved by invoking <code>call-process-shell-command</code>
+  to run a one-line batch file<sup>2</sup> that contains this:</p>
+
+  <div class="org-src-container">
+<pre class="src src-shell"><span style="color: #8b2252;">"path_to_emacs\emacs.exe"</span> -Q -g 80x42-2+2 -l totd.el --eval (ztotd)
+</pre>
+</div>
+
+  <!--
+    #+begin_src shell
+      "path_to_emacs\emacs.exe" -Q -g 80x42-2+2 -l totd.el --eval (ztotd)
+      #+end_src
+      -->
+
+  <p>The <code>-l</code> switch loads totd.el, defining
+  both <code>totd</code> and <code>ztotd</code>.  The
+  <code>--eval</code> switch then invokes <code>ztotd</code>.  (The
+  other function, <code>totd</code> is not used; it's retained for reference.)
+  The <code>-Q</code> switch starts Emacs "quietly."  <code>-g</code>
+  defines window geometries:<sup>3</sup> <abbr>WxH+X+Y</abbr>,
+  where</p>
+  <ul>
+    <li><abbr>W</abbr> and <abbr>H</abbr> specify the frame's width
+    and height in character units.</li>
+    <li><abbr>X</abbr> and <abbr>Y</abbr>, if &ge;0, specify the pixel
+    coordinates of the upper left corner of the window.  If &lt;0, specify
+    the distance from the right and bottom of the screen. </li>
+  </ul>
+
+<p>This is the statement in my init file that runs the batch file:</p>
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(call-process-shell-command <span style="color: #8b2252;">"cmd.exe /Q /D /C invoke-emacs-totd.bat"</span> nil 0)
+</pre>
+</div>
+<!--  #+begin_src emacs-lisp
+    (call-process-shell-command "cmd.exe /Q /D /C invoke-emacs-totd.bat" nil 0)
+  #+end_src
+  -->
+
+<p>Here's the listing for totd.el.  The first
+  function, <code>totd</code>, is based on code that Dave Pearson
+  posted on EmacsWiki.<sup>4</sup> To make it work with modern Emacs,
+  I replaced <code>(require 'cl)</code> with <code>(require
+  'cl-lib)</code> and <code>(loop for s...)</code> with
+  <code>(cl-loop for s...)</code>.</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #b22222;">;; </span><span style="color: #b22222;">Time-stamp: "2026-07-19 17:00:17 RayZ"</span>
+<span style="color: #b22222;">;; </span><span style="color: #b22222;">totd.el by DavePearson</span>
+<span style="color: #b22222;">;; </span><span style="color: #b22222;">This small code snippet displays a &#8220;tip of the day&#8221;</span>
+<span style="color: #b22222;">;;</span>
+<span style="color: #b22222;">;; </span><span style="color: #b22222;">2026-07-14 Downloaded from https://www.emacswiki.org/emacs/TipOfTheDay</span>
+<span style="color: #b22222;">;; </span><span style="color: #b22222;">2026-07-19 Derive ztotd to run in separate session</span>
+
+(<span style="color: #a020f0;">require</span> '<span style="color: #008b8b;">cl-lib</span>)
+
+(<span style="color: #a020f0;">defun</span> <span style="color: #0000ff;">totd</span> ()
+ (<span style="color: #a020f0;">interactive</span>)
+ (<span style="color: #a020f0;">with-output-to-temp-buffer</span> <span style="color: #8b2252;">"*Tip of the day*"</span>
+   (<span style="color: #a020f0;">let*</span> ((commands (<span style="color: #a020f0;">cl-loop</span> for s being the symbols
+                          when (commandp s) collect s))
+          (command (nth (random (length commands)) commands)))
+     (princ
+      (concat <span style="color: #8b2252;">"Your tip for the day is:\n========================\n\n"</span>
+              (describe-function command)
+              <span style="color: #8b2252;">"\n\nInvoke with:\n\n"</span>
+              (<span style="color: #a020f0;">with-temp-buffer</span>
+                (where-is command t)
+                (buffer-string)))))))
+
+(<span style="color: #a020f0;">defun</span> <span style="color: #0000ff;">ztotd</span> ()
+  <span style="color: #8b2252;">"Display documentation of a random Emacs function to provide</span>
+<span style="color: #8b2252;">a Tip Of The Day.  It is intended to run in a separate</span>
+<span style="color: #8b2252;">session of Emacs where it modifies the frame to resemble a</span>
+<span style="color: #8b2252;">minimalist popup.  Invoke at the command line with (for example):</span>
+
+<span style="color: #8b2252;">  emacs.exe -Q -g 80x42-2+2 -l totd.el --eval (ztotd)"</span>
+ (<span style="color: #a020f0;">interactive</span>)
+ (set-buffer (generate-new-buffer <span style="color: #8b2252;">"Tip of the day"</span>))
+   (<span style="color: #a020f0;">let*</span> ((commands (<span style="color: #a020f0;">cl-loop</span> for s being the symbols
+                          when (commandp s) collect s))
+          (command (nth (random (length commands)) commands)))
+     (insert
+      (concat (describe-function command)
+              <span style="color: #8b2252;">"\n\nInvoke with:\n\n"</span>
+              (<span style="color: #a020f0;">with-temp-buffer</span>
+                (where-is command t)
+                (buffer-string))))
+     (tool-bar-mode 0)
+     (menu-bar-mode 0)
+     (<span style="color: #a020f0;">setq</span> frame-title-format '(<span style="color: #8b2252;">"Gnu Emacs Tip of the day"</span>))
+     (pop-to-buffer (current-buffer))
+     (goto-char (point-min))
+     (delete-other-windows)
+     (message <span style="color: #8b2252;">"Press C-x C-c to dismiss"</span>)))
+</pre>
+</div>
+
+<p><code>totd</code> is very intrusive by design -- it's supposed to
+  put a help page "in your face."  But I wanted a "clean" look.  So I
+  eliminated the toolbar and menu from the frame, moved "Tip of the
+  Day" from the buffer to the title, and got rid of other windows.
+  Plus I call it with
+  <code>call-process-shell-command</code> instead
+  of <code>shell-command</code> to prevent a shell output window from
+  appearing in the main frame.<sup>5</sup></p>
+<p>
+  The batch file allows the OS itself to initiate the display of TOTD.
+  It can be set up to run right after logon, or combined with Tea
+  Timer or Scheduler for a periodic display.</p>
+<p> I like how this performs.  However, I hardly ever close and
+  restart Emacs.  As a result, I may go a week or two without seeing a
+  tip.  Is that why Emacs has never included a built-in Tip Of The
+  Day?  Or is it just so easy to implement that "the proof has been
+  left as an exercise to the user?"  Or maybe the help that's shown is
+  too specific.  For example, "What does
+  <code>image-dired-delete-tag</code> actually <em>do</em>?" you might
+  wonder.  I think that's the whole point of a TOTD -- to inspire
+  wonder!</p>
+<p>
+  If you try this on a non-Windows system, please let me know whether
+  it works.</p>
+<hr>
+<p><sup>1</sup> I tried <code>display-buffer-pop-up-frame</code>.
+  Somehow the popup lost focus and got buried behind the main frame.
+  When I closed the main frame, I thought that all my files were saved
+  and Emacs was closed.  Only then did I realize the popup was still
+  running.  When I tried to close it, Emacs warned about open files.  So
+  nervously I maximized the small popup frame to review the unsaved
+  buffers.</p>
+<p>
+  <sup>2</sup> In fact the batch file contains several lines of comments, too, as
+  well as the cherished <code>@echo off</code> statement at the very beginning.
+  <code>@echo off</code> prevents the many lines of comments from getting dumped to
+  standard output; otherwise those comments would end up in a shell buffer.</p>
+<p>
+  <sup>3</sup> For more information on command line switches for Emacs, see:
+  <a target="_blank" rel="noopener" href="https://www.gnu.org/software/emacs/manual/html_node/emacs/Emacs-Invocation.html">https://www.gnu.org/software/emacs/manual/html_node/emacs/Emacs-Invocation.html</a></p>
+<p>
+  <sup>4</sup> Please see <a target="_blank" rel="noopener" href="https://www.emacswiki.org/emacs/TipOfTheDay">https://www.emacswiki.org/emacs/TipOfTheDay</a></p>
+<p>
+  <sup>5</sup> Thanks to Jackson Ray Hamilton for this suggestion. <a target="_blank" rel="noopener" href="https://stackoverflow.com/a/22982525">https://stackoverflow.com/a/22982525</a></p>

@@ -1,0 +1,412 @@
+
+
+<div id="outline-container-tldr" class="outline-2">
+<h2 id="tldr"><span class="section-number-2">1.</span> TLDR</h2>
+<div class="outline-text-2" id="text-tldr">
+<video src="https://www.chiply.dev/videos/svg-perf-text.mp4" data-interactive-video autoplay loop muted playsinline>
+</video>
+
+<p>
+Rendering an Emacs status bar as an SVG image, like with my <a href="https://www.chiply.dev/post-svg-line"><code>svg-line</code></a> package (<a href="https://youtu.be/AZiVhhIfYk8">demo</a>), really <i>is</i> several times heavier than the native text engine.  The skeptics were right.  But it <b>doesn't matter</b> in practice: even a fully-repainted 3000-pixel ultrawide bar holds ~77 fps, and a thin inline animation rasterizing a fresh frame every tick runs at 130–520 fps.  To put that into perspective, this is still well above the high frame rates that even applications like video games target.  More than enough for a text editor if you ask me!
+</p>
+
+<p>
+I got two real take-aways from this benchmark.  First, the rendering cost of SVG scales with the SVG's <b>pixel area</b>, not with what's drawn on it (text and icons cost the same as you'll see).  Second, in any real Emacs config the bottleneck is the <b>content query</b> (I'm looking at you, git), not the renderer (I'm looking at you, SVG, with doe eyes).
+</p>
+</div>
+</div>
+<div id="outline-container-org4a27e98" class="outline-2">
+<h2 id="org4a27e98"><span class="section-number-2">2.</span> Clarifications Before we Dive In</h2>
+<div class="outline-text-2" id="text-2">
+<p>
+I'm not saying that SVG should be the basis of a game engine in Emacs.  I <i>am</i> saying that Emacs has more than enough headroom over the frame rates that games target.  24fps is considered the minimum for a perceivable animation (30fps for a smooth one, 60fps for a good one), and competetive gamers target fps in the 200s.  As you will see from the data, Emacs meets these thresholds and then some.
+</p>
+
+<p>
+I'm also not saying that Emacs's SVG frame rates hold linear time complexity <code>O(1)</code> across all pixel scales.  In fact, the benchmark demonstrates the opposite (SVG rendering fps decreases as pixel scale increases).  I <i>am</i> saying that Emacs SVG rendering is more than performant enough for its common use cases, like rendering responsive status bars.
+</p>
+</div>
+</div>
+<div id="outline-container-why-benchmark-this-" class="outline-2">
+<h2 id="why-benchmark-this-"><span class="section-number-2">3.</span> Why Benchmark This?</h2>
+<div class="outline-text-2" id="text-why-benchmark-this-">
+<p>
+The skepticism is reasonable.  Emacs is optimized for a <i>small number</i> of cached images, while a status bar that changes on every redisplay can generate a new image many, many times per second.  Intuitively, that should be slow.
+</p>
+
+<p>
+But other Emacs SVG projects show smooth 60 fps animation, as <a href="https://www.reddit.com/r/emacs/comments/1u069gm/comment/oqho5z6/?utm_source=share&amp;utm_medium=web3x&amp;utm_name=web3xcss&amp;utm_term=1&amp;utm_content=share_button">one redditor pointed out</a>, and anecdotally <code>svg-line</code> felt fast on my end.
+</p>
+
+<p>
+I felt compelled to measure it, so I did, with a self-contained harness (to borrow the redditor's term) that runs in bare <code>emacs -Q</code>.
+</p>
+</div>
+</div>
+<div id="outline-container-results--svg-vs-native-text-engine" class="outline-2">
+<h2 id="results--svg-vs-native-text-engine"><span class="section-number-2">4.</span> Results: SVG vs Native Text Engine</h2>
+<div class="outline-text-2" id="text-results--svg-vs-native-text-engine">
+<p>
+You can run the <a href="https://github.com/chiply/.zetta.d/blob/main/svg-bench/svg-bench.el">benchmark</a> yourself, in a bare <code>emacs -Q</code> or your own Emacsen.  My setup is Emacs 31.0.50 (native-compiled), librsvg (linked into my build), on a 2025 M5 Mac running Tahoe 26.1.
+</p>
+
+<p>
+Three renderers draw the same thing at three widths (a narrow split, a normal window, and an ultrawide monitor): an SVG bar of text, an SVG bar of Nerd-Font icon glyphs, and (as the baseline) the native text engine drawing the same characters.
+</p>
+</div>
+<div id="outline-container-svg-rendering-text" class="outline-3">
+<h3 id="svg-rendering-text"><span class="section-number-3">4.1.</span> SVG Rendering Text</h3>
+<div class="outline-text-3" id="text-svg-rendering-text">
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-right" />
+
+<col  class="org-right" />
+
+<col  class="org-right" />
+
+<col  class="org-right" />
+
+<col  class="org-right" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">SVG / text</th>
+<th scope="col" class="org-right">mean ms</th>
+<th scope="col" class="org-right">min ms</th>
+<th scope="col" class="org-right">max ms</th>
+<th scope="col" class="org-right">mean fps</th>
+<th scope="col" class="org-right">min fps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">narrow  800px, 65c</td>
+<td class="org-right">3.44</td>
+<td class="org-right">3.09</td>
+<td class="org-right">3.96</td>
+<td class="org-right">290</td>
+<td class="org-right">253</td>
+</tr>
+
+<tr>
+<td class="org-left">medium 1800px,149c</td>
+<td class="org-right">7.49</td>
+<td class="org-right">6.98</td>
+<td class="org-right">7.91</td>
+<td class="org-right">134</td>
+<td class="org-right">126</td>
+</tr>
+
+<tr>
+<td class="org-left">large  3000px,249c</td>
+<td class="org-right">12.91</td>
+<td class="org-right">12.39</td>
+<td class="org-right">13.37</td>
+<td class="org-right">77</td>
+<td class="org-right">75</td>
+</tr>
+</tbody>
+</table>
+
+<video src="https://www.chiply.dev/videos/svg-perf-text.mp4" data-interactive-video autoplay loop muted playsinline>
+</video>
+</div>
+</div>
+<div id="outline-container-svg-rendering-icons" class="outline-3">
+<h3 id="svg-rendering-icons"><span class="section-number-3">4.2.</span> SVG Rendering Icons</h3>
+<div class="outline-text-3" id="text-svg-rendering-icons">
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-right" />
+
+<col  class="org-right" />
+
+<col  class="org-right" />
+
+<col  class="org-right" />
+
+<col  class="org-right" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">SVG / icons</th>
+<th scope="col" class="org-right">mean ms</th>
+<th scope="col" class="org-right">min ms</th>
+<th scope="col" class="org-right">max ms</th>
+<th scope="col" class="org-right">mean fps</th>
+<th scope="col" class="org-right">min fps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">narrow  800px, 65c</td>
+<td class="org-right">3.60</td>
+<td class="org-right">3.37</td>
+<td class="org-right">3.80</td>
+<td class="org-right">278</td>
+<td class="org-right">263</td>
+</tr>
+
+<tr>
+<td class="org-left">medium 1800px,149c</td>
+<td class="org-right">7.85</td>
+<td class="org-right">7.47</td>
+<td class="org-right">8.53</td>
+<td class="org-right">127</td>
+<td class="org-right">117</td>
+</tr>
+
+<tr>
+<td class="org-left">large  3000px,249c</td>
+<td class="org-right">13.31</td>
+<td class="org-right">12.67</td>
+<td class="org-right">14.10</td>
+<td class="org-right">75</td>
+<td class="org-right">71</td>
+</tr>
+</tbody>
+</table>
+
+<video src="https://www.chiply.dev/videos/svg-perf-icons.mp4" data-interactive-video autoplay loop muted playsinline>
+</video>
+</div>
+</div>
+<div id="outline-container-built-in-rendering-text" class="outline-3">
+<h3 id="built-in-rendering-text"><span class="section-number-3">4.3.</span> Built-in Rendering Text</h3>
+<div class="outline-text-3" id="text-built-in-rendering-text">
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-right" />
+
+<col  class="org-right" />
+
+<col  class="org-right" />
+
+<col  class="org-right" />
+
+<col  class="org-right" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">BUILT-IN / text</th>
+<th scope="col" class="org-right">mean ms</th>
+<th scope="col" class="org-right">min ms</th>
+<th scope="col" class="org-right">max ms</th>
+<th scope="col" class="org-right">mean fps</th>
+<th scope="col" class="org-right">min fps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">narrow  800px, 65c</td>
+<td class="org-right">0.16</td>
+<td class="org-right">0.13</td>
+<td class="org-right">0.23</td>
+<td class="org-right">6377</td>
+<td class="org-right">4378</td>
+</tr>
+
+<tr>
+<td class="org-left">medium 1800px,149c</td>
+<td class="org-right">0.21</td>
+<td class="org-right">0.19</td>
+<td class="org-right">0.37</td>
+<td class="org-right">4789</td>
+<td class="org-right">2686</td>
+</tr>
+
+<tr>
+<td class="org-left">large  3000px,249c</td>
+<td class="org-right">0.26</td>
+<td class="org-right">0.24</td>
+<td class="org-right">0.33</td>
+<td class="org-right">3842</td>
+<td class="org-right">3046</td>
+</tr>
+</tbody>
+</table>
+
+<video src="https://www.chiply.dev/videos/builtin-perf-text.mp4" data-interactive-video autoplay loop muted playsinline>
+</video>
+</div>
+</div>
+<div id="outline-container-analysis" class="outline-3">
+<h3 id="analysis"><span class="section-number-3">4.4.</span> Analysis</h3>
+<div class="outline-text-3" id="text-analysis">
+<p>
+<b>SVGs perform at all widths.</b>  Even the <b>large</b> 3000-pixel bar (an ultrawide-monitor width), repainted every frame, stays above 60 fps: ~77 fps for text and ~75 fps for icons, and the worst trial across the run is still 71 fps.
+</p>
+
+<p>
+<b>Text and icons cost essentially the same</b> (290 vs 278, 134 vs 127, 77 vs 75).  The cost is dominated by rasterizing the SVG as a whole, so what is painted on it doesn't seem to matter.  The relevant correlate is the SVG's <b>pixel area</b>.
+</p>
+
+<p>
+<b>The native engine is ~20–50× faster.</b>  The skeptics are right that SVG is heavier because a monolithic image is re-rasterized in full whenever any pixel changes, while the text engine updates incrementally from cached glyphs, and the gap widens with width for that reason.  But!!!  <i>This doesn't matter in practice.</i>  Even in the worst case, SVG never drops below the gaming gold standard, which is more than enough for a text editor.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-a-live-inline-animation" class="outline-2">
+<h2 id="a-live-inline-animation"><span class="section-number-2">5.</span> A Live Inline Animation</h2>
+<div class="outline-text-2" id="text-a-live-inline-animation">
+<p>
+Why talk frame rates without an animation?  Here, three purple icons (Emacs, Org, Image) glide back and forth along a thin white bar, measured across three widths.
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-right" />
+
+<col  class="org-right" />
+
+<col  class="org-right" />
+
+<col  class="org-right" />
+
+<col  class="org-right" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">line animation</th>
+<th scope="col" class="org-right">mean ms</th>
+<th scope="col" class="org-right">min ms</th>
+<th scope="col" class="org-right">max ms</th>
+<th scope="col" class="org-right">mean fps</th>
+<th scope="col" class="org-right">min fps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">small  300x56px</td>
+<td class="org-right">1.94</td>
+<td class="org-right">1.77</td>
+<td class="org-right">2.26</td>
+<td class="org-right">517</td>
+<td class="org-right">443</td>
+</tr>
+
+<tr>
+<td class="org-left">medium 700x56px</td>
+<td class="org-right">4.03</td>
+<td class="org-right">3.75</td>
+<td class="org-right">4.55</td>
+<td class="org-right">248</td>
+<td class="org-right">220</td>
+</tr>
+
+<tr>
+<td class="org-left">large 1400x56px</td>
+<td class="org-right">7.45</td>
+<td class="org-right">7.04</td>
+<td class="org-right">7.77</td>
+<td class="org-right">134</td>
+<td class="org-right">129</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+An inline animation rasterizing a fresh SVG every frame runs at <b>130–520 fps</b>, and the worst trial is still ~129 fps.
+</p>
+
+<video src="https://www.chiply.dev/videos/svg-perf-animation.mp4" data-interactive-video autoplay loop muted playsinline>
+</video>
+
+<p>
+<i>NOTE: My screen recording can't convey the real frame rate because my screen-capture tool is capped at 60 fps.</i>
+</p>
+
+<p>
+Run the demo yourself (below) to see the true smoothness.
+</p>
+</div>
+</div>
+<div id="outline-container-how-i-measured-it" class="outline-2">
+<h2 id="how-i-measured-it"><span class="section-number-2">6.</span> How I Measured It</h2>
+<div class="outline-text-2" id="text-how-i-measured-it">
+<p>
+The harness renders a status-bar-shaped image (or, for the baseline, native text) into a buffer, re-renders it every frame, forces a redisplay, and times the wall-clock per frame in milliseconds (which the tables also report as fps).
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">svg-bench--time</span> <span style="color: #4f54aa;">(</span>render-fn reps<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Render REPS frames, forcing redisplay, and return ms per frame."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">let</span> <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>gc-cons-threshold most-positive-fixnum<span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span>clear-image-cache<span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span>funcall render-fn 0<span style="color: #ba35af;">)</span> <span style="color: #ba35af;">(</span>redisplay t<span style="color: #ba35af;">)</span>             <span style="color: #a65f6a;">; </span><span style="color: #7fff7fff7fff;">warm-up, untimed
+</span>    <span style="color: #ba35af;">(</span><span style="color: #6052cf;">let</span> <span style="color: #1f77bb;">(</span><span style="color: #b65050;">(</span>t0 <span style="color: #4250ef;">(</span>float-time<span style="color: #4250ef;">)</span><span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+      <span style="color: #1f77bb;">(</span><span style="color: #6052cf;">dotimes</span> <span style="color: #b65050;">(</span>i reps<span style="color: #b65050;">)</span> <span style="color: #b65050;">(</span>funcall render-fn <span style="color: #4250ef;">(</span>1+ i<span style="color: #4250ef;">)</span><span style="color: #b65050;">)</span> <span style="color: #b65050;">(</span>redisplay t<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+      <span style="color: #1f77bb;">(</span>/ <span style="color: #b65050;">(</span>* 1e3 <span style="color: #4250ef;">(</span>- <span style="color: #008858;">(</span>float-time<span style="color: #008858;">)</span> t0<span style="color: #4250ef;">)</span><span style="color: #b65050;">)</span> reps<span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+Some details on what makes this demo reflect practical use of SVG in Emacs:
+</p>
+
+<ul class="org-ul">
+<li><b>I ran it in a real GUI frame.</b>  If you ran this with <code>--batch</code> or <code>emacs -nw</code> there's no display and rasterization is skipped.</li>
+<li><b>I set <code>gc-cons-threshold</code></b> during timing and I <b>discard a warm-up frame</b> (because the first render loads librsvg).</li>
+<li><b>I force a miss in Emacs's image cache.</b>  Emacs caches each rasterized image by its full data string, so if a frame's string repeats, the cache serves the bitmap and the benchmark measures a cache hit rather than a real render.  Rotating through a small pool of content (say ten icons, or a short alphabet) repeats every few frames.  So each frame in my benchmark carries a 2px per-frame colour <b>marker</b> (a tiny non-text rectangle) that makes the whole-image data string unique and guarantees a genuine re-rasterization.</li>
+</ul>
+</div>
+</div>
+<div id="outline-container-in-practice--the-bottle-neck-is-not-the-svg" class="outline-2">
+<h2 id="in-practice--the-bottle-neck-is-not-the-svg"><span class="section-number-2">7.</span> In Practice, the Bottleneck Is Not the SVG</h2>
+<div class="outline-text-2" id="text-in-practice--the-bottle-neck-is-not-the-svg">
+<p>
+The benchmarks above use synthetic content precisely so they measure the <b>rendering</b>, not the performance of any indicator you might put in a status bar.
+</p>
+
+<p>
+In a real configuration, a single synchronous <code>git</code> query in the version-control segment runs ~7.6 ms, which is on the order of painting the entire SVG bar, and far more than rendering the one segment it occupies.  A native mode line showing the same version-control state would pay this cost too.
+</p>
+
+<p>
+When an Emacs status bar feels slow, an I/O-bound content function is almost certainly the reason.
+</p>
+</div>
+</div>
+<div id="outline-container-conclusion" class="outline-2">
+<h2 id="conclusion"><span class="section-number-2">8.</span> Conclusion</h2>
+<div class="outline-text-2" id="text-conclusion">
+<p>
+SVG status bars <b>are</b> several times more expensive than the native text engine — and <b>also</b> far faster than 60 fps, even at ultrawide widths.  The native engine keeps an order of magnitude in reserve, but SVG has plenty for the job, and in practice the slow part of a status bar is the content it <i>queries</i>, not the engine that <i>paints</i> it.
+</p>
+</div>
+</div>
+<div id="outline-container-run-it-on-your-end" class="outline-2">
+<h2 id="run-it-on-your-end"><span class="section-number-2">9.</span> Run it on Your End</h2>
+<div class="outline-text-2" id="text-run-it-on-your-end">
+<p>
+The harness is one self-contained file, <code>svg-bench.el</code>, in my <a href="https://github.com/chiply/.zetta.d/tree/main/svg-bench/svg-bench.el">Emacs configuration repository</a> (built-in <code>svg</code> and <code>cl-lib</code> only).  In a graphical Emacs:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-sh">emacs -Q svg-bench/svg-bench.el
+</pre>
+</div>
+
+<p>
+Then <code>M-x eval-buffer</code>, and run any of the demos — <code>svg-perf-text</code>, <code>svg-perf-icons</code>, <code>builtin-perf-text</code>, <code>svg-perf-animation</code>.  The full report comes from <code>svg-perf-benchmark</code> (the three status-bar tables) and <code>svg-perf-animation-benchmark</code> (the animation table).
+</p>
+</div>
+</div>

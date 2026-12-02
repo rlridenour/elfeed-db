@@ -1,0 +1,587 @@
+
+
+<div id="outline-container-about" class="outline-2">
+<h2 id="about"><span class="section-number-2">1.</span> About&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="windowManagement">windowManagement</span>&#xa0;<span class="composition">composition</span></span></h2>
+<div class="outline-text-2" id="text-about">
+
+<div id="orgcdd29d8" class="figure">
+<p><img src="https://www.chiply.dev/images/magneto-banner.jpeg" alt="magneto-banner.jpeg" />
+</p>
+<p><span class="figure-number">Figure 1: </span>JPEG produced with <a href="https://openai.com/index/introducing-4o-image-generation/">DALL-E 4o</a></p>
+</div>
+
+<p>
+Window management in Emacs is either too simple or too opinionated.  <code>split-window-right</code> and <code>split-window-below</code> are basic primitives that require manual sequencing.  <code>purpose</code> and <code>shackle</code> give you declarative rules but take away direct control.  What I wanted was something in between: a small grammar of composable operations where I set the parameters I care about and let the system handle the plumbing.  <a href="https://github.com/chiply/magneto">magneto</a> is that grammar.  Press a key to enter compose mode, set any combination of source action, destination, cursor placement, and buffer action, then press <code>RET</code> to execute.
+</p>
+</div>
+</div>
+<div id="outline-container-the-window-management-problem" class="outline-2">
+<h2 id="the-window-management-problem"><span class="section-number-2">2.</span> The Window Management Problem&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="problem">problem</span></span></h2>
+<div class="outline-text-2" id="text-the-window-management-problem">
+<p>
+Here's a common sequence: you're looking at a file and you want to open a related file in a vertical split to the right, keeping your cursor on the original.  In vanilla Emacs:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(split-window-right)       ; split
+(other-window 1)           ; move to new window
+(find-file "related.el")   ; open file
+(other-window -1)          ; move back
+</pre>
+</div>
+
+<blockquote class="pull-quote pull-right">
+<p>
+Every combination of source, destination, cursor, and buffer action is a separate function you'd need to write or find.
+</p>
+</blockquote>
+
+<p>
+Four commands, and you need to remember the sequence.  Want to <i>copy</i> the current buffer instead of opening a new file?  Different sequence.  Want to split below instead of right?  Different sequence.  Want the cursor to stay in the new window?  Omit the last step.  Every combination of source, destination, cursor, and buffer action is a separate function you'd need to write or find.
+</p>
+
+<p>
+magneto collapses this combinatorial explosion into a single composable flow.  Instead of four sequential commands, you press your magneto key, then press modifiers to set whatever differs from the defaults, then execute.  The number of keystrokes scales with how much you're customizing, not with the inherent complexity of the operation.
+</p>
+</div>
+</div>
+<div id="outline-container-composable-operations" class="outline-2">
+<h2 id="composable-operations"><span class="section-number-2">3.</span> Composable Operations&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="architecture">architecture</span></span></h2>
+<div class="outline-text-2" id="text-composable-operations">
+<p>
+magneto operations have four independent dimensions:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Dimension</th>
+<th scope="col" class="org-left">Question</th>
+<th scope="col" class="org-left">Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><b>Source Action</b></td>
+<td class="org-left">What happens to the origin window?</td>
+<td class="org-left">move</td>
+</tr>
+
+<tr>
+<td class="org-left"><b>Destination</b></td>
+<td class="org-left">Where does the buffer go?</td>
+<td class="org-left">fill existing</td>
+</tr>
+
+<tr>
+<td class="org-left"><b>Cursor Placement</b></td>
+<td class="org-left">Where does your cursor end up?</td>
+<td class="org-left">follow (<code>o</code>)</td>
+</tr>
+
+<tr>
+<td class="org-left"><b>Buffer Action</b></td>
+<td class="org-left">What buffer appears in the destination?</td>
+<td class="org-left">switch-buffer</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Each dimension has its own keys.  You press any combination of them in any order before executing with <code>RET</code>.  Any dimension you don't set uses its default.  This means the simplest magneto operation (just <code>RET</code> with all defaults) is equivalent to <code>switch-to-buffer</code> in the current window.  But adding one or two keys before <code>RET</code> gives you dramatically different behavior.
+</p>
+</div>
+</div>
+<div id="outline-container-source-actions" class="outline-2">
+<h2 id="source-actions"><span class="section-number-2">4.</span> Source Actions&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="source">source</span></span></h2>
+<div class="outline-text-2" id="text-source-actions">
+<p>
+The source action controls what happens to the <i>origin</i> window after the buffer lands in its destination.
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Key</th>
+<th scope="col" class="org-left">Action</th>
+<th scope="col" class="org-left">Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>m</code></td>
+<td class="org-left">Move</td>
+<td class="org-left">Delete the origin window (buffer leaves the original spot)</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>c</code></td>
+<td class="org-left">Copy</td>
+<td class="org-left">Keep the origin window (buffer is now visible in two places)</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>p</code></td>
+<td class="org-left">Pull</td>
+<td class="org-left">Show the previous buffer in the origin window</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Move is the default and matches the most common intent: relocate a buffer.  Copy is useful when you want a reference view alongside an editing view of the same context.  Pull is a refinement of move, the buffer leaves, but instead of the window disappearing, it shows whatever was there before.
+</p>
+</div>
+</div>
+<div id="outline-container-destination-actions" class="outline-2">
+<h2 id="destination-actions"><span class="section-number-2">5.</span> Destination Actions&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="destination">destination</span></span></h2>
+<div class="outline-text-2" id="text-destination-actions">
+<p>
+The destination controls <i>where</i> the buffer ends up.
+</p>
+</div>
+<div id="outline-container-splits" class="outline-3">
+<h3 id="splits"><span class="section-number-3">5.1.</span> Splits</h3>
+<div class="outline-text-3" id="text-splits">
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Key</th>
+<th scope="col" class="org-left">Direction</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>V</code></td>
+<td class="org-left">Split above</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>v</code></td>
+<td class="org-left">Split below</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>H</code></td>
+<td class="org-left">Split left</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>h</code></td>
+<td class="org-left">Split right</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Uppercase keys create the split on the "before" side (above, left); lowercase on the "after" side (below, right).
+</p>
+</div>
+</div>
+<div id="outline-container-side-windows" class="outline-3">
+<h3 id="side-windows"><span class="section-number-3">5.2.</span> Side Windows</h3>
+<div class="outline-text-3" id="text-side-windows">
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Key</th>
+<th scope="col" class="org-left">Position</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>t</code></td>
+<td class="org-left">Top side</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>b</code></td>
+<td class="org-left">Bottom side</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>l</code></td>
+<td class="org-left">Left side</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>r</code></td>
+<td class="org-left">Right side</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Side windows use Emacs's <code>display-buffer-in-side-window</code>, which means they resist <code>delete-other-windows</code> and stay pinned to their edge.  Uppercase variants (<code>T</code>, <code>B</code>, <code>L</code>, <code>R</code>) control slot ordering when you have multiple side windows on the same edge.
+</p>
+</div>
+</div>
+<div id="outline-container-fill-existing" class="outline-3">
+<h3 id="fill-existing"><span class="section-number-3">5.3.</span> Fill Existing Window</h3>
+<div class="outline-text-3" id="text-fill-existing">
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Key</th>
+<th scope="col" class="org-left">Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>0</code></td>
+<td class="org-left">Select an existing window via ace-window</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Fill doesn't create a new split.  It routes the buffer into a window you pick interactively.  This is the default destination, so pressing <code>RET</code> immediately prompts you to pick a window (or uses the current one if there's only one).
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-cursor-placement" class="outline-2">
+<h2 id="cursor-placement"><span class="section-number-2">6.</span> Cursor Placement&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="cursor">cursor</span></span></h2>
+<div class="outline-text-2" id="text-cursor-placement">
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Key</th>
+<th scope="col" class="org-left">Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>o</code></td>
+<td class="org-left">Follow: cursor moves to the destination window</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>O</code></td>
+<td class="org-left">Stay: cursor remains in the origin window</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+This is the difference between "open this file over there and keep working here" and "open this file over there and go to it."  A small distinction that eliminates a <code>other-window</code> call in half your workflows.
+</p>
+</div>
+</div>
+<div id="outline-container-buffer-actions" class="outline-2">
+<h2 id="buffer-actions"><span class="section-number-2">7.</span> Buffer Actions&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="buffers">buffers</span></span></h2>
+<div class="outline-text-2" id="text-buffer-actions">
+<p>
+The buffer action controls <i>what</i> appears in the destination window.
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Key</th>
+<th scope="col" class="org-left">Action</th>
+<th scope="col" class="org-left">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>w</code></td>
+<td class="org-left">Buffer (consult)</td>
+<td class="org-left">Switch via <code>magneto-buffer-command</code> (customizable, defaults to <code>switch-to-buffer</code>)</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>f</code></td>
+<td class="org-left">Find file</td>
+<td class="org-left">Call <code>find-file</code> interactively</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>x</code></td>
+<td class="org-left">Execute command</td>
+<td class="org-left">Run an extended command</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>C-b</code></td>
+<td class="org-left">Switch buffer</td>
+<td class="org-left">Built-in <code>switch-to-buffer</code> directly</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Set <code>magneto-buffer-command</code> to <code>#'consult-buffer</code> if you use consult:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(setq magneto-buffer-command #'consult-buffer)
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-demo-basic" class="outline-2">
+<h2 id="demo-basic"><span class="section-number-2">8.</span> Demo: Basic Composition&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="demonstration">demonstration</span></span></h2>
+<div class="outline-text-2" id="text-demo-basic">
+<p>
+Composing a few simple operations: split right with a file, copy to a split below, move to an existing window.
+</p>
+
+<video src="https://www.chiply.dev/videos/magneto-basic.mp4" data-interactive-video>
+</video>
+</div>
+</div>
+<div id="outline-container-demo-side-windows" class="outline-2">
+<h2 id="demo-side-windows"><span class="section-number-2">9.</span> Demo: Side Windows&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="demonstration">demonstration</span></span></h2>
+<div class="outline-text-2" id="text-demo-side-windows">
+<p>
+Pinning buffers to edges using side window destinations.
+</p>
+
+<video src="https://www.chiply.dev/videos/magneto-side-windows.mp4" data-interactive-video>
+</video>
+</div>
+</div>
+<div id="outline-container-demo-ace-window" class="outline-2">
+<h2 id="demo-ace-window"><span class="section-number-2">10.</span> Demo: Pre-selecting with Ace-Window&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="demonstration">demonstration</span></span></h2>
+<div class="outline-text-2" id="text-demo-ace-window">
+<p>
+Pre-selecting a destination window before composing the rest of the operation.
+</p>
+
+<video src="https://www.chiply.dev/videos/magneto-ace-preselect.mp4" data-interactive-video>
+</video>
+
+<p>
+magneto uses ace-window's visual overlay to let you pick a window.  The keys <code>a</code>, <code>s</code>, <code>d</code> in the compose keymap pre-select the first, second, or third window by ace-window ordering.  This lets you set the destination before you've even decided what to put in it.
+</p>
+</div>
+</div>
+<div id="outline-container-embark-integration" class="outline-2">
+<h2 id="embark-integration"><span class="section-number-2">11.</span> Embark Integration&#xa0;&#xa0;&#xa0;<span class="tag"><span class="embark">embark</span>&#xa0;<span class="composition">composition</span></span></h2>
+<div class="outline-text-2" id="text-embark-integration">
+<p>
+magneto includes an optional embark integration module (<code>magneto-embark.el</code>) that routes embark actions through magneto's compose system.  The idea: when you act on an embark candidate, you often want to control <i>where</i> the result ends up.  Without magneto, embark opens files in the current window.  With magneto, you can send them to a split, a side window, or a pre-selected ace-window target.
+</p>
+
+<p>
+<code>magneto-embark-bind-keys</code> scans all registered embark keymaps and generates magneto-routed versions of relevant actions (find-file, consult-bookmark, goto-grep, etc.).  These are bound under <code>s-o</code> in each embark keymap.  So where you'd normally press <code>f</code> in embark to open a file, pressing <code>s-o f</code> opens it through magneto's compose flow instead.
+</p>
+</div>
+</div>
+<div id="outline-container-demo-embark" class="outline-2">
+<h2 id="demo-embark"><span class="section-number-2">12.</span> Demo: Embark Workflows&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="demonstration">demonstration</span></span></h2>
+<div class="outline-text-2" id="text-demo-embark">
+<p>
+Routing embark actions through magneto to control destination windows.
+</p>
+
+<video src="https://www.chiply.dev/videos/magneto-embark.mp4" data-interactive-video>
+</video>
+</div>
+</div>
+<div id="outline-container-workflow-examples" class="outline-2">
+<h2 id="workflow-examples"><span class="section-number-2">13.</span> Workflow Examples&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="workflows">workflows</span></span></h2>
+<div class="outline-text-2" id="text-workflow-examples">
+</div>
+<div id="outline-container-expand-layout" class="outline-3">
+<h3 id="expand-layout"><span class="section-number-3">13.1.</span> Expand a Layout</h3>
+<div class="outline-text-3" id="text-expand-layout">
+<p>
+You're reading a file.  You want to open a test file to the right and keep your cursor where you are.
+</p>
+
+<p>
+Keys: <code>magneto-compose</code> <code>h</code> <code>O</code> <code>f</code> <code>RET</code> (then pick the file)
+</p>
+
+<p>
+Breakdown: <code>h</code> (split right), <code>O</code> (stay at origin), <code>f</code> (find-file), <code>RET</code> (execute).
+</p>
+</div>
+</div>
+<div id="outline-container-side-by-side" class="outline-3">
+<h3 id="side-by-side"><span class="section-number-3">13.2.</span> Side-by-Side Comparison</h3>
+<div class="outline-text-3" id="text-side-by-side">
+<p>
+You want the same buffer in two windows, scrolled to different positions.
+</p>
+
+<p>
+Keys: <code>magneto-compose</code> <code>c</code> <code>h</code> <code>RET</code>
+</p>
+
+<p>
+Breakdown: <code>c</code> (copy, keep original), <code>h</code> (split right), <code>RET</code> (execute).  The buffer is now in both windows.  For independent scroll positions, use <code>M-x magneto-make-indirect</code> first to create an indirect buffer clone.
+</p>
+</div>
+</div>
+<div id="outline-container-repl-setup" class="outline-3">
+<h3 id="repl-setup"><span class="section-number-3">13.3.</span> REPL Setup</h3>
+<div class="outline-text-3" id="text-repl-setup">
+<p>
+You want a shell in a bottom side window that persists across <code>delete-other-windows</code>.
+</p>
+
+<p>
+Keys: <code>magneto-compose</code> <code>b</code> <code>x</code> <code>RET</code> (then type <code>shell</code>)
+</p>
+
+<p>
+Breakdown: <code>b</code> (bottom side window), <code>x</code> (execute-command), <code>RET</code> (execute).  The shell opens in a persistent bottom panel.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-customization-reference" class="outline-2">
+<h2 id="customization-reference"><span class="section-number-2">14.</span> Customization Reference&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="configuration">configuration</span></span></h2>
+<div class="outline-text-2" id="text-customization-reference">
+<p>
+All defaults are customizable:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Variable</th>
+<th scope="col" class="org-left">Default</th>
+<th scope="col" class="org-left">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>magneto-default-source-action</code></td>
+<td class="org-left"><code>"move"</code></td>
+<td class="org-left">Default source behavior</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>magneto-default-destination-action</code></td>
+<td class="org-left"><code>"f"</code></td>
+<td class="org-left">Default destination (fill)</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>magneto-default-select-action</code></td>
+<td class="org-left"><code>"o"</code></td>
+<td class="org-left">Default cursor placement (follow)</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>magneto-default-action-action</code></td>
+<td class="org-left"><code>"switch-buffer"</code></td>
+<td class="org-left">Default buffer action</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>magneto-buffer-command</code></td>
+<td class="org-left"><code>#'switch-to-buffer</code></td>
+<td class="org-left">Command for buffer switching</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>magneto-default-destination-window</code></td>
+<td class="org-left"><code>nil</code></td>
+<td class="org-left">Pre-selected ace-window target</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<div id="outline-container-getting-started" class="outline-2">
+<h2 id="getting-started"><span class="section-number-2">15.</span> Getting Started&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="installation">installation</span></span></h2>
+<div class="outline-text-2" id="text-getting-started">
+<p>
+magneto is on <a href="https://github.com/chiply/magneto">GitHub</a>.  It requires Emacs 29.1+ and depends on <code>avy</code> and <code>ace-window</code>.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(use-package magneto
+  :ensure (:host github :repo "chiply/magneto")
+  :bind ("s-m" . magneto-compose)
+  :custom
+  (magneto-buffer-command #'consult-buffer))
+</pre>
+</div>
+
+<p>
+For embark integration:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(use-package magneto-embark
+  :after (magneto embark)
+  :config
+  (magneto-embark-bind-keys))
+</pre>
+</div>
+
+<p>
+Bind <code>magneto-compose</code> to a comfortable key, press it, and start composing.  The which-key popup (if you use which-key) shows all available modifiers.  Press <code>RET</code> when you're ready.  Start with the defaults and add modifiers as you learn the grammar.
+</p>
+</div>
+</div>

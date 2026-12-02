@@ -1,0 +1,73 @@
+
+            <p>Both the most popular Rust HTTP client <a href="https://github.com/seanmonstar/reqwest">reqwest</a> and the probably most popular
+web framework <a href="https://github.com/tokio-rs/axum">axum</a> are built on top of <a href="https://github.com/hyperium/hyper">hyper</a>, a low-level HTTP library.
+hyper itself does not support TLS, which is needed to make HTTPS requests or
+serve them, but rather provides an interface that allows users to bring their
+own TLS implementation that fits their requirements. As a consequence, reqwest
+has <a href="https://docs.rs/reqwest/latest/reqwest/#optional-features">a whole collection of compile-time feature flags</a> to
+allow users to select a TLS implementation, but is somewhat light on how to make
+that choice. This article is aiming to provide a high-level overview.</p>
+<h2 id="native-tls"><a href="#native-tls">Native TLS</a></h2>
+<p><a href="https://github.com/sfackler/rust-native-tls">rust-native-tls</a>, as the name implies, uses a TLS implementation native to the
+target platform. That is <a href="https://github.com/steffengy/schannel-rs">schannel</a> on Windows, <a href="https://github.com/kornelski/rust-security-framework">Secure
+Transport</a> on macOS, and <a href="https://github.com/sfackler/rust-openssl">OpenSSL</a> on
+Linux.</p>
+<p>This has the upsides of using well-tested implementations that are known to be
+widely compatible, the resulting binary being smaller thanks to being
+dynamically linked against system libraries, and the ability to update those
+system libraries independently without having to rebuild the Rust program.</p>
+<p>The downside is the reliance on system libraries, both in header-form at
+compilation time, and as shared libraries at run time. In most cases this is not
+an issue, though certain embedded platforms for example might not have them. It
+is worth calling out Debian slim for lacking them as well, requiring
+installation of the <code>libssl-dev</code> and <code>pkg-config</code> packages for compilation, and
+<code>libssl3</code> for running the program.</p>
+<p>There is also the option to “vendor” a version of OpenSSL using the <code>vendored</code>
+feature, which for Linux targets statically links against OpenSSL, removing the
+requirement for a shared library at run time, but also negating most of the
+upsides.</p>
+<h2 id="rustls"><a href="#rustls">Rustls</a></h2>
+<p>The alternative is <a href="https://github.com/rustls/rustls">rustls</a>, a Rust implementation of TLS. Rustls is generally
+more portable because it has no external dependencies in the form of shared
+libraries. Supposedly it is also <a href="https://www.memorysafety.org/blog/rustls-performance-outperforms/">faster than OpenSSL</a>.</p>
+<p>Its main downside is that Rustls only supports TLS 1.2+, and explicitly does not
+support <a href="https://docs.rs/rustls/latest/rustls/manual/_04_features/index.html#non-features">a variety of older features</a>, which limits compatibility
+with older systems.</p>
+<p>As an aside, Rustls needs a provider for cryptographic primitives, and by
+default uses AWS’ <a href="https://github.com/aws/aws-lc-rs">aws-lc-rs</a>, but also includes <a href="https://github.com/briansmith/ring">ring</a> as an alternative
+provider. There are also third-party <a href="https://github.com/rustls/rustls?tab=readme-ov-file#third-party-providers">rustls-providers</a>, and the option to bring
+your own provider. For most use cases the default provider is probably fine, and
+it seems like the main reason to choose an alternative provider would be a
+requirement to support a platform <a href="https://aws.github.io/aws-lc-rs/faq.html#can-i-run-aws-lc-rs-on-x-platform-or-architecture">aws-lc-rs does not support</a>.</p>
+<h3 id="root-certificates"><a href="#root-certificates">Root Certificates</a></h3>
+<p>While <a href="https://github.com/sfackler/rust-native-tls">rust-native-tls</a> generally uses root certificates native to the platform,
+such as the macOS keychain, <a href="https://github.com/rustls/rustls">rustls</a> allows specifying where to source root
+certificates from. Similarly to the choice of libraries, there is a trade-off
+between using platform-native certificates and including certificates with the
+program.</p>
+<p>One option is to include certificates in the program, by using either <a href="https://github.com/rustls/webpki-roots">webpki’s
+certificates</a>, which is a set of root certificates by Mozilla,
+or by supplying your own certificates manually, either at compile-time or at
+run-time. In the latter case, a user could inject their own root certificates if
+needed, like a self-signed certificate for a corporate proxy. If root
+certificates are baked into the program at compile-time, supporting custom
+certificates requires recompiling.</p>
+<p>Another option is to use the certificates already installed on the system, just
+like <a href="https://github.com/sfackler/rust-native-tls">rust-native-tls</a> does. This of course means certificates need to be
+present where the program is run. Again, Debian slim does not include
+certificates by default and requires installing <code>ca-certificates</code>. For this
+option, the preferred solution is to use <a href="https://github.com/rustls/rustls-platform-verifier">rustls-platform-verifier</a> which has
+better support for distrusting decisions but is not widely supported by other
+crates yet, though there is also the older but more widely supported
+<a href="https://github.com/rustls/rustls-native-certs">rustls-native-certs</a>.</p>
+<p>A third option is to use a combination of both, which can be done with
+<a href="https://github.com/rustls/rustls-platform-verifier">rustls-platform-verifier</a>, as it can use the platform’s native certificate
+validation mechanism and also fall back to <a href="https://github.com/rustls/webpki-roots">webpki-roots</a> and/or
+<a href="https://github.com/rustls/rustls-native-certs">rustls-native-certs</a>.</p>
+<h2 id="recommendation"><a href="#recommendation">Recommendation</a></h2>
+<p>For software deployed to users <a href="https://github.com/sfackler/rust-native-tls">rust-native-tls</a> is still the safest choice, as
+it will work in a wider range of circumstances, though <a href="https://github.com/rustls/rustls">rustls</a> can work, too,
+especially with native root certificates. For software deployed in a controlled
+environment, <a href="https://github.com/rustls/rustls">rustls</a> is likely less hassle and more secure.</p>
+
+        

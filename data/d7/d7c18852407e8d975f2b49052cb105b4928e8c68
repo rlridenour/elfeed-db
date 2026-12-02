@@ -1,0 +1,1454 @@
+
+
+<div id="outline-container-about" class="outline-2">
+<h2 id="about"><span class="section-number-2">1.</span> About&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="completion">completion</span>&#xa0;<span class="walkthrough">walkthrough</span></span></h2>
+<div class="outline-text-2" id="text-about">
+
+<div id="org84a0e4e" class="figure">
+<p><img src="https://www.chiply.dev/images/vompeccc-fruits-banner.jpeg" alt="vompeccc-fruits-banner.jpeg" />
+</p>
+<p><span class="figure-number">Figure 1: </span>JPEG produced with <a href="https://openai.com/dall-e-3">DALL-E 3</a></p>
+</div>
+
+<p>
+This is the fourth post in a series on Emacs completion.  The <a href="https://www.chiply.dev/post-icr-primer">first</a> argued that <a href="https://www.chiply.dev/post-icr-primer#what-is-incremental-completing-read-">Incremental Completing Read (ICR)</a> is a <i>structural</i> property of an interface rather than a convenience feature.  The <a href="https://www.chiply.dev/post-vompeccc">second</a> broke the Emacs substrate into eight packages (collectively <a href="https://www.chiply.dev/post-vompeccc#vompeccc-framework">VOMPECCC</a>) each solving one of the <a href="https://www.chiply.dev/post-vompeccc#hidden-complexity">six orthogonal concerns</a> of a complete completion system.  The <a href="https://www.chiply.dev/post-vompeccc-spot">third</a> walked through <code>spot</code>, a ~1,100-line Spotify client built as a little <a href="https://www.chiply.dev/post-vompeccc-spot#candidates-as-currency">shim</a> on top of those packages.
+</p>
+
+<p>
+This post is the hands-on complement to the <code>spot</code> post.  Where the <code>spot</code> case study reviewed a finished codebase from the outside, this one builds a tiny produce picker tool from scratch, one VOMPECCC package at a time.  The use case is deliberately trivial: we have a list of produce items (twenty fruits and ten vegetables) with some metadata, and we want to pick one and do something with it.  
+</p>
+
+<p>
+Every piece of interesting behavior; the display control, multi-component matching, metadata columns, narrowing keys, contextual actions, transformer-driven type refinement, frecency-based sorting; will be layered on by adding one VOMPECCC package at a time, in order to make it clear exactly what each package provides.  By the end, we will have a ~90-line produce picker whose entire UI was composed from six packages that don't know about each other.
+</p>
+
+<blockquote class="pull-quote pull-right">
+<p>
+We will build a ~90-line produce picker whose entire UI was composed from six packages that don't know about each other.
+</p>
+</blockquote>
+
+<p>
+A caveat: two of the eight VOMPECCC packages are out of scope here.  <a href="https://www.chiply.dev/post-vompeccc#corfu">Corfu</a> and <a href="https://www.chiply.dev/post-vompeccc#cape">Cape</a> target in-buffer completion, and the produce picker in this post is focused on minibuffer interaction.  So this post focuses on the six packages that <i>do</i> show up visibly in a live walkthrough: <b>Vertico</b>, <b>Orderless</b>, <b>Marginalia</b>, <b>Prescient</b>, <b>Embark</b>, and <b>Consult</b>.
+</p>
+
+<p>
+<b>A note on format.</b>  You can open this webpage in EWW and execute the code from within there (you can see my video for an example of how to do this).
+</p>
+</div>
+</div>
+<div id="outline-container-walkthrough" class="outline-2">
+<h2 id="walkthrough"><span class="section-number-2">2.</span> The Walkthrough&#xa0;&#xa0;&#xa0;<span class="tag"><span class="demo">demo</span></span></h2>
+<div class="outline-text-2" id="text-walkthrough">
+<p>
+This video demo walks through the code in this post live.  I have also included prose in each section explaining what each piece of code does.  The article is long, so the video will likely be a quicker digestion of this post's message.
+</p>
+
+<p>
+<b>Note</b>: wherever you see video demos, you will see, in the upper right hand side (in the <code>tab-bar</code>), the keybindings and associated commands that I am invoking to execute each command.  This is relevant because you may have things configured differently on your side.  By providing both the kbd and command name, my invocation of behaviors you see in the video should unambiguous.
+</p>
+
+<p>
+<div class="youtube-container">
+<iframe src="https://www.youtube-nocookie.com/embed/0NeQ6xgRGkA"
+        title="Building a ~90-line produce picker from scratch &#x2014; Vertico, Orderless, Marginalia, Consult, Embark, and Prescient layered one phase at a time."
+        frameborder="0"
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+        referrerpolicy="strict-origin-when-cross-origin"
+        allowfullscreen>
+</iframe>
+</div>
+</p>
+</div>
+</div>
+<div id="outline-container-setup" class="outline-2">
+<h2 id="setup"><span class="section-number-2">3.</span> The Produce Corpus&#xa0;&#xa0;&#xa0;<span class="tag"><span class="setup">setup</span>&#xa0;<span class="data">data</span></span></h2>
+<div class="outline-text-2" id="text-setup">
+<p>
+The data is a list of <i>candidates</i>, which in this implementation are propertized strings, one per produce item.  Each candidate is the produce item's name, with five text properties riding along: <code>category</code>, <code>type</code>, <code>color</code>, <code>season</code>, and <code>price</code>.  Two of those properties are load-bearing for later phases.  <code>category</code> is the <i>completion category</i>, the symbol Marginalia and Embark dispatch on.
+</p>
+
+<p>
+A word on the name <code>category</code>, because it is doing more work than it looks like.  Of the five property names above, four are arbitrary: <code>type</code>, <code>color</code>, <code>season</code>, <code>price</code> are labels we chose, nothing in Emacs reserves them, and you could rename them all and only have to update our own code.  <code>category</code> is the exception because it is a <i>reserved text-property name</i> in Emacs.  The <a href="https://www.gnu.org/software/emacs/manual/html_mono/elisp.html#Special-Properties">Elisp manual</a> specifies that when a character has a <code>category</code> text property whose value is a symbol, that symbol's property list serves as defaults for the character's other text properties.  In other words, <code>category</code> is Emacs's standard hook for stamping a <i>typed symbol</i> onto a piece of text.  Emacs's completion ecosystem overloads the same name with a second, related meaning, which is that every prompt has a <i>completion category</i> (a symbol like <code>file</code>, <code>buffer</code>, or in our case <code>fruit</code> or <code>vegetable</code>), which Marginalia, Embark, etc&#x2026; consult through the <a href="https://www.gnu.org/software/emacs/manual/html_mono/elisp.html#Completion-Variables">completion metadata</a> to decide which annotator, keymap, or exporter to dispatch.
+</p>
+
+<p>
+There is one important subtlety worth surfacing now, since it explains a lot of what happens later.  <i>The framework never reads our <code>category</code> text property directly.</i>  Marginalia and Embark dispatch off the prompt-level <i>completion metadata</i> (a separate channel from text properties), and Consult, when we add it in Phase 5, communicates per-candidate categories through a different text property called <code>multi-category</code> rather than ours.  So our <code>category</code> property is read only by <i>our own</i> code: a corpus-filtering helper in Phase 4, an Embark exporter in Phase 6, etc&#x2026;.  The framework dispatches because we set the Consult source's <code>:category</code> key to match the data's <code>category</code> property by hand.  The two stay in sync because we keep them in sync, not because anyone cross-checks.  This is the candidate-as-currency convention being load-bearing for <i>us</i>, with the framework reading a parallel, framework-owned slot for its own dispatch.
+</p>
+
+<p>
+<code>type</code> is the finer classification (botanical: <code>pome</code>, <code>berry</code>, <code>citrus</code>, <code>stone</code>, <code>tropical</code>, <code>melon</code>; vegetable: <code>root</code>, <code>leafy</code>, <code>cruciferous</code>, <code>nightshade</code>) used in Phase 6 to drive an Embark transformer that gives citrus its own action set.  Both classifications live on the candidate itself.  No framework code in any phase below ever invents a category or hardcodes a type, and the routing keys are pulled directly off the candidates.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">defvar</span> <span style="color: #1f77bb;">my-produce</span>
+  <span style="color: #4f54aa;">(</span>list
+   <span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">Fruits
+</span>   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"apple"</span>      'category 'fruit     'type 'pome        'color <span style="color: #4250ef;">"</span><span style="color: #ffffff; background-color: #ff0000;">red</span><span style="color: #4250ef;">"</span>    'season <span style="color: #4250ef;">"fall"</span>       'price 1.29<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"pear"</span>       'category 'fruit     'type 'pome        'color <span style="color: #4250ef;">"</span><span style="color: #000000; background-color: #00ff00;">green</span><span style="color: #4250ef;">"</span>  'season <span style="color: #4250ef;">"fall"</span>       'price 1.79<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"strawberry"</span> 'category 'fruit     'type 'berry       'color <span style="color: #4250ef;">"</span><span style="color: #ffffff; background-color: #ff0000;">red</span><span style="color: #4250ef;">"</span>    'season <span style="color: #4250ef;">"spring"</span>     'price 3.99<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"blueberry"</span>  'category 'fruit     'type 'berry       'color <span style="color: #4250ef;">"</span><span style="color: #ffffff; background-color: #0000ff;">blue</span><span style="color: #4250ef;">"</span>   'season <span style="color: #4250ef;">"summer"</span>     'price 4.99<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"raspberry"</span>  'category 'fruit     'type 'berry       'color <span style="color: #4250ef;">"</span><span style="color: #ffffff; background-color: #ff0000;">red</span><span style="color: #4250ef;">"</span>    'season <span style="color: #4250ef;">"summer"</span>     'price 5.99<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"blackberry"</span> 'category 'fruit     'type 'berry       'color <span style="color: #4250ef;">"</span><span style="color: #ffffff; background-color: #000000;">black</span><span style="color: #4250ef;">"</span>  'season <span style="color: #4250ef;">"summer"</span>     'price 5.49<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"lemon"</span>      'category 'fruit     'type 'citrus      'color <span style="color: #4250ef;">"</span><span style="color: #000000; background-color: #ffff00;">yellow</span><span style="color: #4250ef;">"</span> 'season <span style="color: #4250ef;">"year-round"</span> 'price 0.79<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"lime"</span>       'category 'fruit     'type 'citrus      'color <span style="color: #4250ef;">"</span><span style="color: #000000; background-color: #00ff00;">green</span><span style="color: #4250ef;">"</span>  'season <span style="color: #4250ef;">"year-round"</span> 'price 0.39<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"orange"</span>     'category 'fruit     'type 'citrus      'color <span style="color: #4250ef;">"orange"</span> 'season <span style="color: #4250ef;">"winter"</span>     'price 0.99<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"grapefruit"</span> 'category 'fruit     'type 'citrus      'color <span style="color: #4250ef;">"pink"</span>   'season <span style="color: #4250ef;">"winter"</span>     'price 1.49<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"peach"</span>      'category 'fruit     'type 'stone       'color <span style="color: #4250ef;">"orange"</span> 'season <span style="color: #4250ef;">"summer"</span>     'price 2.49<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"plum"</span>       'category 'fruit     'type 'stone       'color <span style="color: #4250ef;">"purple"</span> 'season <span style="color: #4250ef;">"summer"</span>     'price 2.99<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"cherry"</span>     'category 'fruit     'type 'stone       'color <span style="color: #4250ef;">"</span><span style="color: #ffffff; background-color: #ff0000;">red</span><span style="color: #4250ef;">"</span>    'season <span style="color: #4250ef;">"summer"</span>     'price 6.99<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"apricot"</span>    'category 'fruit     'type 'stone       'color <span style="color: #4250ef;">"orange"</span> 'season <span style="color: #4250ef;">"summer"</span>     'price 3.99<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"mango"</span>      'category 'fruit     'type 'tropical    'color <span style="color: #4250ef;">"orange"</span> 'season <span style="color: #4250ef;">"summer"</span>     'price 1.99<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"pineapple"</span>  'category 'fruit     'type 'tropical    'color <span style="color: #4250ef;">"</span><span style="color: #000000; background-color: #ffff00;">yellow</span><span style="color: #4250ef;">"</span> 'season <span style="color: #4250ef;">"year-round"</span> 'price 3.99<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"banana"</span>     'category 'fruit     'type 'tropical    'color <span style="color: #4250ef;">"</span><span style="color: #000000; background-color: #ffff00;">yellow</span><span style="color: #4250ef;">"</span> 'season <span style="color: #4250ef;">"year-round"</span> 'price 0.59<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"papaya"</span>     'category 'fruit     'type 'tropical    'color <span style="color: #4250ef;">"orange"</span> 'season <span style="color: #4250ef;">"year-round"</span> 'price 2.49<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"watermelon"</span> 'category 'fruit     'type 'melon       'color <span style="color: #4250ef;">"</span><span style="color: #000000; background-color: #00ff00;">green</span><span style="color: #4250ef;">"</span>  'season <span style="color: #4250ef;">"summer"</span>     'price 0.59<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"cantaloupe"</span> 'category 'fruit     'type 'melon       'color <span style="color: #4250ef;">"orange"</span> 'season <span style="color: #4250ef;">"summer"</span>     'price 2.99<span style="color: #ba35af;">)</span>
+   <span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">Vegetables
+</span>   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"carrot"</span>     'category 'vegetable 'type 'root        'color <span style="color: #4250ef;">"orange"</span> 'season <span style="color: #4250ef;">"year-round"</span> 'price 0.99<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"beet"</span>       'category 'vegetable 'type 'root        'color <span style="color: #4250ef;">"purple"</span> 'season <span style="color: #4250ef;">"fall"</span>       'price 1.49<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"radish"</span>     'category 'vegetable 'type 'root        'color <span style="color: #4250ef;">"</span><span style="color: #ffffff; background-color: #ff0000;">red</span><span style="color: #4250ef;">"</span>    'season <span style="color: #4250ef;">"spring"</span>     'price 0.79<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"spinach"</span>    'category 'vegetable 'type 'leafy       'color <span style="color: #4250ef;">"</span><span style="color: #000000; background-color: #00ff00;">green</span><span style="color: #4250ef;">"</span>  'season <span style="color: #4250ef;">"spring"</span>     'price 2.99<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"kale"</span>       'category 'vegetable 'type 'leafy       'color <span style="color: #4250ef;">"</span><span style="color: #000000; background-color: #00ff00;">green</span><span style="color: #4250ef;">"</span>  'season <span style="color: #4250ef;">"winter"</span>     'price 2.49<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"lettuce"</span>    'category 'vegetable 'type 'leafy       'color <span style="color: #4250ef;">"</span><span style="color: #000000; background-color: #00ff00;">green</span><span style="color: #4250ef;">"</span>  'season <span style="color: #4250ef;">"summer"</span>     'price 1.99<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"broccoli"</span>   'category 'vegetable 'type 'cruciferous 'color <span style="color: #4250ef;">"</span><span style="color: #000000; background-color: #00ff00;">green</span><span style="color: #4250ef;">"</span>  'season <span style="color: #4250ef;">"year-round"</span> 'price 2.99<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"cauliflower"</span> 'category 'vegetable 'type 'cruciferous 'color <span style="color: #4250ef;">"</span><span style="color: #000000; background-color: #ffffff;">white</span><span style="color: #4250ef;">"</span> 'season <span style="color: #4250ef;">"fall"</span>       'price 3.99<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"tomato"</span>     'category 'vegetable 'type 'nightshade  'color <span style="color: #4250ef;">"</span><span style="color: #ffffff; background-color: #ff0000;">red</span><span style="color: #4250ef;">"</span>    'season <span style="color: #4250ef;">"summer"</span>     'price 2.49<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span>propertize <span style="color: #4250ef;">"eggplant"</span>   'category 'vegetable 'type 'nightshade  'color <span style="color: #4250ef;">"purple"</span> 'season <span style="color: #4250ef;">"summer"</span>     'price 3.49<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Produce candidates (fruits + vegetables) for the VOMPECCC walkthrough."</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+Thirty propertized strings, two completion categories (<code>fruit</code>, <code>vegetable</code>), ten types (six botanical + four vegetable), and four additional properties.  For the rest of this post, <i>produce candidate</i> means one of these propertized strings: a plain Emacs string at the surface (the produce name, if you will) with its remaining fields as text properties.
+</p>
+</div>
+<div id="outline-container-candidate-shape" class="outline-3">
+<h3 id="candidate-shape"><span class="section-number-3">3.1.</span> Why a propertized string?</h3>
+<div class="outline-text-3" id="text-candidate-shape">
+<p>
+The post is going to lean on one specific claim: <i>the candidate is the unit of currency that flows between every layer of the substrate</i>.  When we say "every package consumes the same currency without knowing about each other," we mean the propertized string above is what gets used by the built-in Emacs substrate and the VOMPECCC packages.  The shape we chose for <code>my-produce</code> is what makes the thesis cash out.
+</p>
+
+<p>
+It is worth pausing on, because the same data could plausibly have been a list of plists, an alist of cons cells, a hash table from name to record, or a programmed completion function, etc&#x2026;. and <code>completing-read</code> accepts <i>all</i> of those as collections.  No VOMPECCC package constrains the shape further, so strictly speaking, <i>any</i> shape that produces strings would work.  The question is what each shape costs the consumer code, and the answer is relevant to the rest of this post.
+</p>
+
+<p>
+<b>1. Properties survive the round trip.</b>  When <code>completing-read</code> returns the chosen candidate, it returns the <i>exact propertized string you put in</i>.  Properties intact.  Your Embark action receives <code>"apple"</code> with all its text properties; your transformer receives <code>"apple"</code> with <code>type pome</code> still attached; the exporter receives the full set.  The entire candidate-as-currency story rests on this: domain data and candidate identity are <i>the same object</i>.  You hand the framework a propertized string, and you get a propertized string back, and you can read whatever properties you stamped on without ever leaving the candidate.
+</p>
+
+<p>
+<b>2. Text properties are the framework's integration channel.</b>  Three concrete examples from the packages below:
+</p>
+
+<ul class="org-ul">
+<li>Vertico applies <code>face</code> text properties for display.</li>
+<li>Consult writes a <code>multi-category</code> text property to thread per-candidate types through Embark's dispatcher.</li>
+<li>Embark's built-in transformer reads <code>multi-category</code> off the candidate.</li>
+</ul>
+
+<p>
+These packages were <i>designed</i> assuming candidates are strings with rich text properties.  The two framework-owned properties (<code>face</code> and <code>multi-category</code>) coexist on the same string object alongside <i>our</i> <code>category</code>, <code>type</code>, <code>color</code>, <code>season</code>, <code>price</code>, because a propertized string supports arbitrary properties without conflict.  An alist or hash-table shape would force you to translate to strings somewhere on the way into the framework, and that breaks the integration, or at least makes it more difficult.
+</p>
+
+<p>
+<b>3. No sidecar state.</b>  The plausible alternative is plain strings plus a hash table mapping <code>name → record</code>.  It works, but introduces:
+</p>
+
+<ul class="org-ul">
+<li>A second piece of state to keep in sync with the candidate list.</li>
+<li>A <code>(gethash cand my-records)</code> step in every annotator, action, transformer, and exporter.  This is 'lookup' or 'rehydration'.  Best avoided, and I can only think of this being useful if a candidate has a huge number of mostly unneeded properties, which is rare in practice.</li>
+<li>A bug class around duplicate names: the hash table can't disambiguate, and the candidate string by itself carries no other identifying information.</li>
+</ul>
+
+<p>
+Propertized strings collapse this into "the candidate <i>is</i> the record."  Each <code>propertize</code> call mints a fresh string object whose properties are bound to that exact instance.
+</p>
+
+<p>
+<b>What is <i>not</i> uniquely required.</b>  Some things look more constrained than they are.
+</p>
+
+<ul class="org-ul">
+<li>The property name <code>category</code> is <i>not</i> required by the framework.  No VOMPECCC package reads our <code>category</code> text property; we discussed this above, and our filter helper and exporter are the only consumers.  We could rename it to <code>kind</code> or <code>class</code> and only our own code would change.  <code>category</code> was chosen for alignment with Emacs's vocabulary and the completion ecosystem's conventions, not for compatibility.</li>
+<li>Flat properties vs. one <code>multi-data</code> bag is <i>not</i> required either.  This corpus uses individual properties because the records are shallow and the property bag stays small, so every consumer asks one <code>get-text-property</code> question and gets one answer.  In codebases like <a href="https://www.chiply.dev/post-vompeccc-spot"><code>spot</code></a>, where each candidate is a Spotify track or playlist with dozens of nested fields, the convention is to attach the full record under a single <code>multi-data</code> property and let consumers reach into the plist for deep fields.  Both routes meet the substrate at the same hook.</li>
+<li>Human readability is <i>not</i> required.  The candidate string is just an identifier as far as <code>completing-read</code> is concerned.  You could put a UUID and have the annotator render the human name as a prefix.  Most packages use the string as the visible name because it is simpler, not because they have to.</li>
+</ul>
+
+<p>
+<b>The shape, in one sentence.</b>  A list of propertized strings is the shape that lets every VOMPECCC layer participate without your code translating between a "candidate" representation (what the framework sees) and a "record" representation (what your annotator, action, and transformer need).  Every other shape forces that translation somewhere.  Candidate-as-currency means: don't translate.  Pass the same object end to end.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-reset" class="outline-2">
+<h2 id="reset"><span class="section-number-2">4.</span> Phase 0: Resetting to Stock&#xa0;&#xa0;&#xa0;<span class="tag"><span class="reset">reset</span>&#xa0;<span class="setup">setup</span></span></h2>
+<div class="outline-text-2" id="text-reset">
+<p>
+If you are reading this post in your own Emacs, your config may already have VOMPECCC packages enabled, which would muddy this demo of built-in completion.  Run this block first to peel them off so the baseline really is the baseline.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">Reset completion-styles and category configuration to Emacs defaults.
+</span><span style="color: #008858;">(</span><span style="color: #6052cf;">setq</span> completion-styles '<span style="color: #4f54aa;">(</span>basic partial-completion emacs22<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">(</span><span style="color: #6052cf;">setq</span> completion-category-defaults nil<span style="color: #008858;">)</span>
+<span style="color: #008858;">(</span><span style="color: #6052cf;">setq</span> completion-category-overrides nil<span style="color: #008858;">)</span>
+
+<span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">Drop any custom Orderless wiring so dispatchers and matching styles don't leak in.
+</span><span style="color: #008858;">(</span><span style="color: #6052cf;">when</span> <span style="color: #4f54aa;">(</span>boundp 'orderless-style-dispatchers<span style="color: #4f54aa;">)</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">setq</span> orderless-style-dispatchers nil<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">(</span><span style="color: #6052cf;">when</span> <span style="color: #4f54aa;">(</span>boundp 'orderless-component-separator<span style="color: #4f54aa;">)</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">setq</span> orderless-component-separator <span style="color: #4250ef;">" "</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">(</span><span style="color: #6052cf;">when</span> <span style="color: #4f54aa;">(</span>boundp 'orderless-matching-styles<span style="color: #4f54aa;">)</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">setq</span> orderless-matching-styles '<span style="color: #ba35af;">(</span>orderless-literal orderless-regexp<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+
+<span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">Disable every VOMPECCC mode the post will switch back on layer by layer.
+</span><span style="color: #008858;">(</span><span style="color: #6052cf;">when</span> <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">bound-and-true-p</span> vertico-prescient-mode<span style="color: #4f54aa;">)</span> <span style="color: #4f54aa;">(</span>vertico-prescient-mode -1<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">(</span><span style="color: #6052cf;">when</span> <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">bound-and-true-p</span> prescient-persist-mode<span style="color: #4f54aa;">)</span> <span style="color: #4f54aa;">(</span>prescient-persist-mode -1<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">(</span><span style="color: #6052cf;">when</span> <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">bound-and-true-p</span> vertico-mode<span style="color: #4f54aa;">)</span> <span style="color: #4f54aa;">(</span>vertico-mode -1<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">(</span><span style="color: #6052cf;">when</span> <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">bound-and-true-p</span> marginalia-mode<span style="color: #4f54aa;">)</span> <span style="color: #4f54aa;">(</span>marginalia-mode -1<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+After this block, <code>completing-read</code> should behave the way Emacs ships out of the box: a <code>*Completions*</code> buffer instead of a vertical list, prefix-only and partial-completion matching, no annotations, no contextual actions, and no 'frecency'.  Phase 1 below demonstrates exactly that, and every subsequent phase adds one layer back.
+</p>
+</div>
+</div>
+<div id="outline-container-baseline" class="outline-2">
+<h2 id="baseline"><span class="section-number-2">5.</span> Phase 1: The Baseline (Stock <code>completing-read</code>)&#xa0;&#xa0;&#xa0;<span class="tag"><span class="baseline">baseline</span></span></h2>
+<div class="outline-text-2" id="text-baseline">
+<p>
+Before we pull in a single VOMPECCC package, it is worth seeing what the built-in Emacs completion already gives us.  <code>completing-read</code> is a function in the Emacs standard library: it prompts the user for an input string, filters candidates based on that string, and then returns the chosen string.  That is the entire contract.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>completing-read <span style="color: #4250ef;">"Pick something: "</span> my-produce<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+When this block runs, the minibuffer opens with the prompt <code>Pick something: = and a blinking cursor.  Nothing else is visible at first.  Press =TAB</code> and a <code>*Completions*</code> buffer pops open above the minibuffer, laying all thirty produce names across columns.  Type a prefix like <code>pe</code> and press <code>TAB</code> again; the <code>*Completions*</code> buffer shrinks to the two produce items whose names start with those letters (<code>peach</code> and <code>pear</code>).  Once you pick an item (either by arrowing to it in <code>*Completions*</code> or typing its full name), you accept it with <code>RET</code> and the chosen string echoes into the message area.
+</p>
+
+<p>
+This works, but it is visually and ergonomically primitive.  Right now we are lacking display control for our candidate list, fuzzy matching, metadata display and filtering, preview, and any way of doing anything <i>with</i> the chosen item except receive its name.
+</p>
+
+<blockquote class="pull-quote pull-left">
+<p>
+Every phase that follows places layers of the VOMPECCC stack <i>around</i> this function without changing the function itself.
+</p>
+</blockquote>
+
+<p>
+Every phase that follows places layers of the VOMPECCC stack <i>around</i> this function without changing the function itself.
+</p>
+</div>
+</div>
+<div id="outline-container-vertico" class="outline-2">
+<h2 id="vertico"><span class="section-number-2">6.</span> Phase 2: Vertico &#x2014;  Display Control&#xa0;&#xa0;&#xa0;<span class="tag"><span class="vertico">vertico</span>&#xa0;<span class="display">display</span></span></h2>
+<div class="outline-text-2" id="text-vertico">
+<p>
+<a href="https://www.chiply.dev/post-vompeccc#vertico">Vertico</a> only does one thing; it just gives us control over how candidates are displayed in the minibuffer.  It does not filter, sort, annotate, or act on anything.  Any code that calls <code>completing-read</code>; whether it's yours, Emacs's, a third-party package's; is rendered according Vertico's display settings if it is enabled.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>vertico-mode 1<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+That is the entire integration!  Re-evaluate the Phase 1 block:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>completing-read <span style="color: #4250ef;">"Pick something: "</span> my-produce<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+This time the <code>*Completions*</code> buffer never appears.  Instead, the minibuffer lays out candidates horizontally (my default display style for Vertico).  The prompt still sits at the bottom, but to it's right is a flat array of all thirty produce items, one per line, with the first one (<code>apple</code>) highlighted as the current selection.  <code>C-n</code> (or <code>C-j</code> in my config) walks the highlight to the right through <code>pear</code>, <code>strawberry</code>, <code>blueberry</code>, and so on through the list; <code>C-p</code> (or <code>C-k</code> in my config) walks it left.  <code>RET</code> accepts whichever candidate is currently highlighted.  The candidate list filters incrementally whenever we type a letter: typing a single <code>p</code> on the empty prompt collapses it to the 12 items whose names contains <code>p</code>, and each additional character narrows further in real time, with the selection snapping to the first surviving candidate.
+</p>
+
+<p>
+Notice our <code>completing-read</code> function call did not change, and, critically, we did not pass Vertico the candidates.  Vertico hooked into the minibuffer-setup pipeline at a lower level, and Emacs routes candidates to it.  This is critical because this means Vertico now gives us candidate display control <i>everywhere <code>completing-read</code> is used</i>, <b>without us havign to anything except enable vertico mode</b>!
+</p>
+</div>
+</div>
+<div id="outline-container-orderless" class="outline-2">
+<h2 id="orderless"><span class="section-number-2">7.</span> Phase 3: Orderless &#x2014; Multi-Component Matching&#xa0;&#xa0;&#xa0;<span class="tag"><span class="orderless">orderless</span>&#xa0;<span class="filtering">filtering</span></span></h2>
+<div class="outline-text-2" id="text-orderless">
+<p>
+Vertico gave us a better <i>view</i>, but the <i>matching</i> is still the default combination of <code>basic</code>, <code>partial-completion</code>, and <code>emacs22</code>.  These styles handle prefix and hyphen-segmented matches, but we lack a way to type more than one independent fragment, do any flex matching, negation, or any way to filter against candidate metadata.
+</p>
+
+<p>
+<a href="https://www.chiply.dev/post-vompeccc#orderless">Orderless</a> is a <i>completion style</i>: it plugs into the <code>completion-styles</code> variable and changes how the input string is matched against candidates during <code>completing-read</code>.  Orderless in practice reveals its namesake: it lets us split the input on a separator character, and return candidates that contain <i>every</i> component, in <i>any</i> <b>order</b>.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">setq</span> orderless-component-separator <span style="color: #4250ef;">","</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">setq</span> orderless-matching-styles '<span style="color: #4f54aa;">(</span>orderless-regexp<span style="color: #4f54aa;">)</span>
+      completion-styles '<span style="color: #4f54aa;">(</span>orderless basic<span style="color: #4f54aa;">)</span>
+      completion-category-defaults nil
+      completion-category-overrides '<span style="color: #4f54aa;">(</span><span style="color: #ba35af;">(</span>file <span style="color: #1f77bb;">(</span>styles basic partial-completion<span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+
+<span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">A small `</span><span style="color: #065fff;">tab</span><span style="color: #7fff7fff7fff;">' shim style: TAB completion only, no fall-through.
+</span><span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">In-buffer completion (Corfu, the in-buffer counterpart from Post 2)
+</span><span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">uses it; minibuffer prompts ignore it and pass straight through to Orderless.
+</span><span style="color: #008858;">(</span>add-to-list 'completion-styles-alist
+             '<span style="color: #4f54aa;">(</span>tab completion-basic-try-completion ignore
+                   <span style="color: #4250ef;">"Completion style which provides TAB completion only."</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">setq</span> completion-styles '<span style="color: #4f54aa;">(</span>tab orderless basic<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+Note: The <code>basic</code> fallback matters because a handful of Emacs features (TRAMP host completion, for example) require prefix-style matching that Orderless does not handle; <code>basic</code> catches those.  
+</p>
+
+<p>
+A few notes on the configuration we set up: 
+</p>
+<ul class="org-ul">
+<li><code>orderless-matching-styles</code> is the chain Orderless uses against any input component that no dispatcher has claimed, and setting it to <code>orderless-regexp</code> is my personal recommendation.</li>
+<li>The file-category override (defined in <code>completion-category-overrides</code>) is an idiomatic exception so that <code>~/d/s</code> expands to <code>~/Documents/source/</code>.</li>
+<li>The separator is set to a comma because Orderless's default is a space, and spaces are valuable inside candidate strings because search candidates (and their annotations) often contain whitespace.  Reassigning the separator to a rarely-occurring character (<code>,</code>) keeps spaces available as part of any component you might want to match.</li>
+<li>The <code>tab</code> style at the head of <code>completion-styles</code> is a one-line concession to in-buffer completion, because Corfu uses it for plain TAB completion in code buffers, but know that the minibuffer prompts ignore it and fall through to Orderless.</li>
+</ul>
+
+<p>
+Re-run the produce prompt:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>completing-read <span style="color: #4250ef;">"Pick something: "</span> my-produce<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+You see Orderless in action when you type more than one component separated by commas.  Typing <code>a,e</code> narrows the list to every item containing both an <code>a</code> <i>and</i> an <code>e</code> somewhere, in either order (Order-<b>less</b>, remember? 😜).  Each comma-separated component is an independent filter, and the <b>intersection</b> (in the set algebra sense) of their matches is what survives in the candidate list display.
+</p>
+
+<p>
+Individual components can override the default matching style through Orderless's <i>style dispatchers</i>, which are single-character affixes that tell Orderless to treat that component in a special way.  Out of the box, Orderless ships <code>orderless-affix-dispatch</code> as the default dispatcher, mapping <code>~</code> to flex, <code>!</code> to negation, <code>&amp;</code> to annotation matching, <code>,</code> to initialism, and a few others.  Two of those defaults are awkward in our setup: <code>,</code> is already serving as our component separator, so it can't double as a dispatcher prefix; and we want the annotation prefix to support a flex variant, which the affix-alist can't express because each entry maps a single character to a single style.  Both reasons motivate replacing the defaults with hand-rolled versions tuned to our preferred prefix vocabulary.
+</p>
+
+<p>
+We'll use a customized dispatcher set for the rest of this post.  
+</p>
+
+<p>
+Each dispatcher is a function of three arguments (pattern, index, total) that inspects a component and, if its dispatcher character appears at either end, returns <code>(STYLE . PATTERN-WITHOUT-AFFIX)</code> as so Orderless knows which matching style to apply.  Returning <code>nil</code> passes the component to the next dispatcher in the chain, or to the default style if none match.  Accepting the character as either prefix <i>or</i> suffix mirrors the built-in <code>orderless-affix-dispatch</code> and means you don't have to remember which end the trigger goes on, or preempt the matching style before you type out a component.  <code>~bna</code> and <code>bna~</code> both flex-match.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">Each dispatcher accepts the dispatcher character as either a
+</span><span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">PREFIX or a SUFFIX of the component, mirroring the built-in
+</span><span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">`</span><span style="color: #065fff;">orderless-affix-dispatch</span><span style="color: #7fff7fff7fff;">'.
+</span>
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">my/orderless-dispatcher-initialism</span> <span style="color: #4f54aa;">(</span>pattern _index _total<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Initialism-match a component starting OR ending with a backtick."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">cond</span>
+   <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>string-prefix-p <span style="color: #4250ef;">"`"</span> pattern<span style="color: #1f77bb;">)</span>
+    `<span style="color: #1f77bb;">(</span>orderless-initialism . ,<span style="color: #b65050;">(</span>substring pattern 1<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>string-suffix-p <span style="color: #4250ef;">"`"</span> pattern<span style="color: #1f77bb;">)</span>
+    `<span style="color: #1f77bb;">(</span>orderless-initialism . ,<span style="color: #b65050;">(</span>substring pattern 0 -1<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">flex-if-twiddle</span> <span style="color: #4f54aa;">(</span>pattern _index _total<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Flex-match a component starting OR ending with `</span><span style="color: #065fff;">~</span><span style="color: #7fff7fff7fff;">'."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">cond</span>
+   <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>string-prefix-p <span style="color: #4250ef;">"~"</span> pattern<span style="color: #1f77bb;">)</span>
+    `<span style="color: #1f77bb;">(</span>orderless-flex . ,<span style="color: #b65050;">(</span>substring pattern 1<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>string-suffix-p <span style="color: #4250ef;">"~"</span> pattern<span style="color: #1f77bb;">)</span>
+    `<span style="color: #1f77bb;">(</span>orderless-flex . ,<span style="color: #b65050;">(</span>substring pattern 0 -1<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">annotation-if-at</span> <span style="color: #4f54aa;">(</span>pattern _index _total<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Annotation-match `</span><span style="color: #065fff;">@P</span><span style="color: #7fff7fff7fff;">' or `</span><span style="color: #065fff;">P@</span><span style="color: #7fff7fff7fff;">'.
+Flex-annotation-match `</span><span style="color: #065fff;">@~P</span><span style="color: #7fff7fff7fff;">', `</span><span style="color: #065fff;">~P@</span><span style="color: #7fff7fff7fff;">', `</span><span style="color: #065fff;">@P~</span><span style="color: #7fff7fff7fff;">', or `</span><span style="color: #065fff;">P~@</span><span style="color: #7fff7fff7fff;">' --- the inner
+`</span><span style="color: #065fff;">~</span><span style="color: #7fff7fff7fff;">' may sit at either end of the inner pattern."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">let</span> <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>rest
+         <span style="color: #b65050;">(</span><span style="color: #6052cf;">cond</span>
+          <span style="color: #4250ef;">(</span><span style="color: #008858;">(</span>string-prefix-p <span style="color: #4250ef;">"@"</span> pattern<span style="color: #008858;">)</span> <span style="color: #008858;">(</span>substring pattern 1<span style="color: #008858;">)</span><span style="color: #4250ef;">)</span>
+          <span style="color: #4250ef;">(</span><span style="color: #008858;">(</span>string-suffix-p <span style="color: #4250ef;">"@"</span> pattern<span style="color: #008858;">)</span> <span style="color: #008858;">(</span>substring pattern 0 -1<span style="color: #008858;">)</span><span style="color: #4250ef;">)</span><span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span><span style="color: #6052cf;">when</span> rest
+      <span style="color: #1f77bb;">(</span><span style="color: #6052cf;">cond</span>
+       <span style="color: #b65050;">(</span><span style="color: #4250ef;">(</span>string-prefix-p <span style="color: #4250ef;">"~"</span> rest<span style="color: #4250ef;">)</span>
+        <span style="color: #4250ef;">(</span><span style="color: #6052cf;">let</span> <span style="color: #008858;">(</span><span style="color: #6052cf;">(</span>re <span style="color: #a45f22;">(</span>mapconcat <span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #4f54aa;">(</span>c<span style="color: #4f54aa;">)</span> <span style="color: #4f54aa;">(</span>regexp-quote <span style="color: #ba35af;">(</span>char-to-string c<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+                             <span style="color: #008858;">(</span>string-to-list <span style="color: #4f54aa;">(</span>substring rest 1<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span> <span style="color: #4250ef;">".*"</span><span style="color: #a45f22;">)</span><span style="color: #6052cf;">)</span><span style="color: #008858;">)</span>
+          `<span style="color: #008858;">(</span>orderless-annotation . ,re<span style="color: #008858;">)</span><span style="color: #4250ef;">)</span><span style="color: #b65050;">)</span>
+       <span style="color: #b65050;">(</span><span style="color: #4250ef;">(</span>string-suffix-p <span style="color: #4250ef;">"~"</span> rest<span style="color: #4250ef;">)</span>
+        <span style="color: #4250ef;">(</span><span style="color: #6052cf;">let</span> <span style="color: #008858;">(</span><span style="color: #6052cf;">(</span>re <span style="color: #a45f22;">(</span>mapconcat <span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #4f54aa;">(</span>c<span style="color: #4f54aa;">)</span> <span style="color: #4f54aa;">(</span>regexp-quote <span style="color: #ba35af;">(</span>char-to-string c<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+                             <span style="color: #008858;">(</span>string-to-list <span style="color: #4f54aa;">(</span>substring rest 0 -1<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span> <span style="color: #4250ef;">".*"</span><span style="color: #a45f22;">)</span><span style="color: #6052cf;">)</span><span style="color: #008858;">)</span>
+          `<span style="color: #008858;">(</span>orderless-annotation . ,re<span style="color: #008858;">)</span><span style="color: #4250ef;">)</span><span style="color: #b65050;">)</span>
+       <span style="color: #b65050;">(</span>t `<span style="color: #4250ef;">(</span>orderless-annotation . ,rest<span style="color: #4250ef;">)</span><span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">without-if-bang</span> <span style="color: #4f54aa;">(</span>pattern _index _total<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Exclude a literal match for a component starting OR ending with `</span><span style="color: #065fff;">!</span><span style="color: #7fff7fff7fff;">'.
+A bare `</span><span style="color: #065fff;">!</span><span style="color: #7fff7fff7fff;">' is a no-op (matches every candidate)."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">cond</span>
+   <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>equal <span style="color: #4250ef;">"!"</span> pattern<span style="color: #1f77bb;">)</span> '<span style="color: #1f77bb;">(</span>orderless-literal . <span style="color: #4250ef;">""</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>string-prefix-p <span style="color: #4250ef;">"!"</span> pattern<span style="color: #1f77bb;">)</span>
+    `<span style="color: #1f77bb;">(</span>orderless-without-literal . ,<span style="color: #b65050;">(</span>substring pattern 1<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>string-suffix-p <span style="color: #4250ef;">"!"</span> pattern<span style="color: #1f77bb;">)</span>
+    `<span style="color: #1f77bb;">(</span>orderless-without-literal . ,<span style="color: #b65050;">(</span>substring pattern 0 -1<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+
+<span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">`</span><span style="color: #065fff;">annotation-if-at</span><span style="color: #7fff7fff7fff;">' precedes `</span><span style="color: #065fff;">flex-if-twiddle</span><span style="color: #7fff7fff7fff;">' on purpose:
+</span><span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">with suffix support, a compound like `</span><span style="color: #065fff;">@PATTERN~</span><span style="color: #7fff7fff7fff;">' would otherwise
+</span><span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">fire flex on the trailing `</span><span style="color: #065fff;">~</span><span style="color: #7fff7fff7fff;">' before annotation could claim the
+</span><span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">leading `</span><span style="color: #065fff;">@</span><span style="color: #7fff7fff7fff;">'.  Annotation must get first crack.
+</span><span style="color: #008858;">(</span><span style="color: #6052cf;">setq</span> orderless-style-dispatchers
+      '<span style="color: #4f54aa;">(</span>my/orderless-dispatcher-initialism
+        annotation-if-at
+        flex-if-twiddle
+        without-if-bang<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+Four dispatchers, each demonstrated against the candidate list:
+</p>
+
+<p>
+Try the prompt again with these style dispatchers in place.
+</p>
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>completing-read <span style="color: #4250ef;">"Pick something: "</span> my-produce<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+The annotation dispatcher is the most interesting of the four because it shows that some dispatchers <i>compose</i>.  The leading <code>@</code> picks a slot (annotation rather than name); the inner <code>~</code> switches the match style on whatever it's already pointing at.  Nothing in Orderless's library knows about <code>@~</code> as a compound prefix.  We wrote that composition ourselves, in a few lines (<code>annotation-if-at</code>).
+</p>
+
+<p>
+Note we won't be able to see the annotation dispatcher in action until we add annotations in the Marginalia section, so bear with me!
+</p>
+
+<p>
+Orderless stays out of the way.  The only thing that changed about our completion setup by introducing Orderless is <i>how</i> Emacs matches your input against the candidate list changed, because we effectively swapped in a different completion style through <code>completion-styles</code>.
+</p>
+
+<blockquote class="pull-quote pull-right">
+<p>
+Vertico didn't need to know about Orderless.  Orderless didn't need to know about Vertico.  They compose because Emacs routes their concerns through separate hooks.
+</p>
+</blockquote>
+
+<p>
+To drive the point home, what we did <i>not</i> do matters architecturally: Vertico and Orderless are agnostic to one another.  They leverage independent Emacs built-ins (<code>completing-read</code> rendering and <code>completion-styles</code> respectively), and they compose because Emacs natively routes their concerns through these separate channels.  You can swap in any other minibuffer candidate display UI (Icomplete-vertical, Mct, fido-vertical-mode), or drop it entirely, and Orderless will still work.  You can swap in any other completion style and Vertico will still work.
+</p>
+</div>
+</div>
+<div id="outline-container-marginalia" class="outline-2">
+<h2 id="marginalia"><span class="section-number-2">8.</span> Phase 4: Marginalia &#x2014; Annotations&#xa0;&#xa0;&#xa0;<span class="tag"><span class="marginalia">marginalia</span>&#xa0;<span class="annotations">annotations</span></span></h2>
+<div class="outline-text-2" id="text-marginalia">
+<p>
+We can filter tightly now, but in spite of the rich metadata attached to each produce candidate, we can't <i>see</i> anything about a candidate except its name.  If you're deciding between <code>peach</code> and <code>apricot</code>, relevant information like price, color, season, etc&#x2026; is already on the candidate's text properties, but Vertico is only showing us the string itself.  <a href="https://www.chiply.dev/post-vompeccc#marginalia">Marginalia</a> is the package that promotes candidates into <i>informed choices</i> by displaying their metadata as right-aligned columns next to each candidate name.
+</p>
+
+<p>
+The trick that makes Marginalia (and every subsequent VOMPECCC package) possible is the convention already established by the list of produce items: <i>the candidate is its name as a string, with its full record's fields stamped on as text properties.</i>  <code>completing-read</code> is satisfied because the candidate is a plain string; the rest of the substrate is satisfied because the properties are right there.
+</p>
+
+<p>
+A note on scope before we start: plain <code>completing-read</code> can only carry <i>one</i> completion category at a time, and Marginalia dispatches its annotator off that prompt-level category.  The corpus has two categories (<code>fruit</code> and <code>vegetable</code>); to keep this phase honest, we narrow the picker to <i>just fruits</i> for now.  Phase 5 will lift this restriction with Consult's multi-source mechanism.
+</p>
+
+<p>
+That narrowing is one line of Lisp, but worth pausing on.  Every later phase (the Consult sources in Phase 5, the async variant in Phase 8) will partition the corpus by category in the same way, so we factor it out once and read the routing key off the candidate itself rather than off of some separate lookup table.  This is the candidate-as-currency convention in miniature: a routing question is answered by reading a text property:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">my-produce-of-category</span> <span style="color: #4f54aa;">(</span>cat<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Return candidates from `</span><span style="color: #065fff;">my-produce</span><span style="color: #7fff7fff7fff;">' whose `</span><span style="color: #065fff;">category</span><span style="color: #7fff7fff7fff;">' is CAT."</span>
+  <span style="color: #4f54aa;">(</span>cl-remove-if-not
+   <span style="color: #ba35af;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #1f77bb;">(</span>cand<span style="color: #1f77bb;">)</span> <span style="color: #1f77bb;">(</span>eq <span style="color: #b65050;">(</span>get-text-property 0 'category cand<span style="color: #b65050;">)</span> cat<span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+   my-produce<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+We still need to tell the prompt itself what completion category this is, because Marginalia dispatches its annotator off the <b>prompt's</b> metadata, not off per-candidate text properties.  The candidate stamping we did in the corpus is for <i>our own</i> code (the actions, the transformer, the exporter) to read; the framework looks at prompt metadata.  The lightest way to set the metadata is <code>completion-extra-properties</code>, a property list that overrides the completion metadata for the duration of one <code>completing-read</code> call:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">my-pick-fruit</span> <span style="color: #4f54aa;">()</span>
+  <span style="color: #7fff7fff7fff;">"Pick a fruit by name."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">interactive</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">let</span> <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>completion-extra-properties '<span style="color: #b65050;">(</span><span style="color: #ba35af;">:category</span> fruit<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span>message <span style="color: #4250ef;">"You picked: %s"</span>
+             <span style="color: #1f77bb;">(</span>completing-read <span style="color: #4250ef;">"Fruit: "</span> <span style="color: #b65050;">(</span>my-produce-of-category 'fruit<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+The foundational pattern &#x2014; a completion function that responds to <code>(action 'metadata)</code> with <code>(metadata (category . fruit))</code> &#x2014; is still available and is what libraries like Consult build on.  However, for a one-off picker without Consult, <code>completion-extra-properties</code> is equivalent and cleaner.  Why is this even needed?  Because plain <code>completing-read</code> over a list of strings has no way to communicate a category to Marginalia: the framework reads the prompt's completion metadata, and our list of strings doesn't ship any.  As soon as we move to Consult in Phase 5, the source-level <code>:category</code> key takes over and the extra-properties step disappears entirely, which is exactly why packages like <code>spot</code> never need this dance.  Every <code>spot</code> prompt is a Consult prompt.  Our Phase 4 picker is the awkward case precisely because it is deliberately the barest possible call, and a demonstration of a Consult-less completion setup for our produce picker. 
+</p>
+
+<p>
+The annotator itself is the heart of this phase.  It takes a candidate string, reads its text properties directly, and hands a list of columns to <code>marginalia--fields</code>, which does the alignment, per-field truncation, and face application:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">my-annotate-produce</span> <span style="color: #4f54aa;">(</span>cand<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Annotate a produce candidate CAND with type, color, season, and price."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">marginalia--fields</span>
+   <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>symbol-name <span style="color: #b65050;">(</span>get-text-property 0 'type cand<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+    <span style="color: #ba35af;">:truncate</span> 13 <span style="color: #ba35af;">:face</span> 'marginalia-type<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>get-text-property 0 'color cand<span style="color: #1f77bb;">)</span>  <span style="color: #ba35af;">:truncate</span> 10 <span style="color: #ba35af;">:face</span> 'marginalia-string<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>get-text-property 0 'season cand<span style="color: #1f77bb;">)</span> <span style="color: #ba35af;">:truncate</span> 12 <span style="color: #ba35af;">:face</span> 'marginalia-date<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>format <span style="color: #4250ef;">"$%.2f"</span> <span style="color: #b65050;">(</span>get-text-property 0 'price cand<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+    <span style="color: #ba35af;">:truncate</span> 8  <span style="color: #ba35af;">:face</span> 'marginalia-number<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+Note that I am not writing any layout code at all.  <code>marginalia--fields</code> handles padding, alignment, and face application; my job is only to declare which <i>fields</i> go in which <i>columns</i>.  Annotating the candidates in this way enables Orderless's <code>@</code> dispatcher to filter by our produce's metadata, so <code>@berry</code>, <code>@citrus</code>, <code>@root</code> become legitimate filter prefixes.
+</p>
+
+<p>
+Registration for the <code>fruit</code> category is one <code>add-to-list</code> against Marginalia's annotator registry, plus enabling the <code>marginalia-mode</code>:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>add-to-list 'marginalia-annotators
+             '<span style="color: #4f54aa;">(</span>fruit my-annotate-produce none<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">(</span>marginalia-mode 1<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+The registry entry is <code>(CATEGORY ANNOTATOR1 ANNOTATOR2 ... none)</code>, where each tail symbol is an annotator <code>marginalia-cycle</code> (<code>M-A</code>) can rotate to in-session.  We list two states for our category: our custom annotator, then <code>none</code> (annotations off).  This matches <code>spot</code>'s convention and gives a clean toggle on <code>M-A</code>.  Marginalia's own built-in entries also include a <code>builtin</code> symbol in the chain (which is a fallback that defers to whatever <code>annotation-function</code> the prompt's metadata declares natively) but for a category nobody else knows about (like <code>fruit</code>), there is no built-in to defer to, so leaving it out keeps the cycle to two visibly-different states instead of three.
+</p>
+
+<p>
+Run the picker:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>my-pick-fruit<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+When <code>(my-pick-fruit)</code> runs, the prompt opens as it did before, but every one of the fruit candidates is now followed by a horizontally aligned set of columns: a type word (<code>pome</code>, <code>berry</code>, <code>citrus</code>, &#x2026;), a color word (<code>red</code>, <code>yellow</code>, <code>blue</code>, <code>green</code>, &#x2026;), a season (<code>spring</code>, <code>summer</code>, <code>winter</code>, <code>year-round</code>), and a dollar-formatted price (<code>$0.59</code>, <code>$3.99</code>, <code>$6.99</code>).  
+</p>
+
+<p>
+Stylistically, each column is padded to a fixed width and rendered in its own face, so the four fields read as distinct groups rather than running together with a delimiter.  Where Phase 3 showed <code>strawberry</code>, this phase shows:
+</p>
+
+<p>
+<code>strawberry   berry         red       spring      $3.99</code>  
+</p>
+
+<p>
+The list is legible at a glance, and what's more, you can usefully compare <code>peach</code> against <code>apricot</code> on price and season without typing anything.  Scanning for cheap in-season fruit, for example, is made easy in this way.
+</p>
+
+<p>
+Typing against annotation text is where Marginalia crosses from cosmetic to compositional.  Typing <code>yellow</code> at the prompt matches nothing, because <code>yellow</code> is in the <i>annotation</i> column, not the candidate <i>name</i>, and Orderless is still matching against names only.  But prefix that same component with <code>@</code>, as in <code>@yellow</code>, and the annotation dispatcher we wired up in Phase 3 tells Orderless to match this particular component against the annotation text instead of the candidate string.  The list snaps to exactly the three yellow-colored fruits in the corpus.
+</p>
+
+<p>
+To drive home the point that the VOMPECCC packages work independently of one another, Orderless knew nothing about Marginalia, and vice-versa.  The <code>@</code> dispatcher simply matches against whatever is in the "annotation slot" of the current candidate, and that slot happens to contain the words Marginalia stamped there.
+</p>
+
+<p>
+The compound variant from Phase 3 cashes in here too: <code>@~sm</code> triggers the flex branch of <code>annotation-if-at</code>, flex-matching the characters <code>s</code> and <code>m</code> against annotation text.  Only <code>summer</code> contains them in order, so the list collapses to the summer fruits.
+</p>
+
+<p>
+Annotation components compose the same way regular components do.  Typing <code>@summer,@red</code> on the empty prompt narrows first to summer fruits, then to the subset of those that are also red.  The list collapses to <code>raspberry</code> and <code>cherry</code>, the two red summer fruits in the corpus.  You can reach for a fruit by its <i>properties</i> without ever remembering its name.  <a href="https://www.chiply.dev/post-vompeccc#marginalia">Post 2 called this "an unusually large leverage gain for what feels like a cosmetic layer"</a>.
+</p>
+
+<p>
+The architectural observation here is that the <code>@</code> dispatcher is not a Marginalia feature.  It is an Orderless feature (a dispatcher <i>we wrote</i>) that <i>happens to work</i> because Marginalia exposes annotations through the same completion-metadata slot Orderless reads from.  Swap Marginalia for any other annotator (say, a leaner one you write yourself that only shows <code>price</code>) and the <code>@</code> filter still works.  With an alternative annotation provider, Orderless would just filter against whatever that other annotator produces.
+</p>
+</div>
+<div id="outline-container-inline-annotations" class="outline-3">
+<h3 id="inline-annotations"><span class="section-number-3">8.1.</span> The recommended alternative to Marginalia: inline annotations</h3>
+<div class="outline-text-3" id="text-inline-annotations">
+<p>
+The Marginalia readme is explicit on a point worth surfacing before we lock this pattern in.  For completion commands <i>you control</i>, the author recommends putting the annotator directly in the completion metadata via <code>affixation-function</code>, <i>not</i> in <code>marginalia-annotators</code>.  Marginalia exists primarily to annotate <i>other people's</i> commands, and most of the time this is the built-in Emacs prompts and third-party packages whose authors didn't ship annotations themselves.  When you control the call site, as we are here with our fruit picker, you can attach the annotator alongside the category in <code>completion-extra-properties</code>, and that is the recommended default.
+</p>
+
+<p>
+The replacement is one function and one extra property.  <code>affixation-function</code> receives the list of currently visible candidates and returns <code>(CANDIDATE PREFIX SUFFIX)</code> triples, which Vertico (or any <code>completing-read</code> UI) renders.  We have to do our own column padding now: <code>marginalia--fields</code> was the convenience that absorbed it, but the upside of doing things the recommended way is that we eliminate the Marginalia dependency for this prompt:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">my-affixation-produce</span> <span style="color: #4f54aa;">(</span>cands<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Return (CAND PREFIX SUFFIX) per candidate, columns padded for alignment."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">let</span> <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>width <span style="color: #b65050;">(</span>apply #'max 0 <span style="color: #4250ef;">(</span>mapcar #'length cands<span style="color: #4250ef;">)</span><span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span>mapcar
+     <span style="color: #1f77bb;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #b65050;">(</span>cand<span style="color: #b65050;">)</span>
+       <span style="color: #b65050;">(</span><span style="color: #6052cf;">let*</span> <span style="color: #4250ef;">(</span><span style="color: #008858;">(</span>pad  <span style="color: #6052cf;">(</span>make-string <span style="color: #a45f22;">(</span>- <span style="color: #008858;">(</span>1+ width<span style="color: #008858;">)</span> <span style="color: #008858;">(</span>length cand<span style="color: #008858;">)</span><span style="color: #a45f22;">)</span> ?\s<span style="color: #6052cf;">)</span><span style="color: #008858;">)</span>
+              <span style="color: #008858;">(</span>cols <span style="color: #6052cf;">(</span>concat
+                     <span style="color: #a45f22;">(</span>propertize <span style="color: #008858;">(</span>format <span style="color: #4250ef;">"%-13s"</span> <span style="color: #4f54aa;">(</span>symbol-name <span style="color: #ba35af;">(</span>get-text-property 0 'type cand<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+                                 'face 'completions-annotations<span style="color: #a45f22;">)</span>
+                     <span style="color: #a45f22;">(</span>propertize <span style="color: #008858;">(</span>format <span style="color: #4250ef;">"%-10s"</span> <span style="color: #4f54aa;">(</span>get-text-property 0 'color cand<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+                                 'face 'completions-annotations<span style="color: #a45f22;">)</span>
+                     <span style="color: #a45f22;">(</span>propertize <span style="color: #008858;">(</span>format <span style="color: #4250ef;">"%-12s"</span> <span style="color: #4f54aa;">(</span>get-text-property 0 'season cand<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+                                 'face 'completions-annotations<span style="color: #a45f22;">)</span>
+                     <span style="color: #a45f22;">(</span>propertize <span style="color: #008858;">(</span>format <span style="color: #4250ef;">"$%-7.2f"</span> <span style="color: #4f54aa;">(</span>get-text-property 0 'price cand<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+                                 'face 'completions-annotations<span style="color: #a45f22;">)</span><span style="color: #6052cf;">)</span><span style="color: #008858;">)</span><span style="color: #4250ef;">)</span>
+         <span style="color: #4250ef;">(</span>list cand <span style="color: #4250ef;">""</span> <span style="color: #008858;">(</span>concat pad cols<span style="color: #008858;">)</span><span style="color: #4250ef;">)</span><span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+     cands<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">my-pick-fruit-builtin</span> <span style="color: #4f54aa;">()</span>
+  <span style="color: #7fff7fff7fff;">"Pick a fruit using only built-in annotation machinery."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">interactive</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">let</span> <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>completion-extra-properties
+         <span style="color: #b65050;">(</span>list <span style="color: #ba35af;">:category</span> 'fruit
+               <span style="color: #ba35af;">:affixation-function</span> #'my-affixation-produce<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span>message <span style="color: #4250ef;">"You picked: %s"</span>
+             <span style="color: #1f77bb;">(</span>completing-read <span style="color: #4250ef;">"Fruit: "</span> <span style="color: #b65050;">(</span>my-produce-of-category 'fruit<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+The shape is the same as the Marginalia version (propertized candidates and a property list bound around the call) but with one extra entry.  <code>:affixation-function</code> delivers the annotator directly, where the Marginalia version had only <code>:category</code> and let the marginalia-annotators registry lookup pick the annotator.
+</p>
+
+<p>
+To prove this is independent of Marginalia, turn the mode off and run the new picker:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>marginalia-mode -1<span style="color: #008858;">)</span>
+<span style="color: #008858;">(</span>my-pick-fruit-builtin<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+The four columns still appear.  Vertico renders, Orderless filters, and the annotation slot is filled by <code>my-affixation-produce</code>.  <code>@yellow</code> still works, too, because Orderless's annotation dispatcher reads from whatever populates that slot!
+</p>
+
+<p>
+This actually <i>strengthens</i> the unix-style nature of the VOMPECCC set rather than diluting it.  <code>affixation-function</code> in the completion metadata is an Emacs primitive.  Marginalia is one consumer of that slot: a registry that picks an annotator per <i>category</i> and writes it into the slot at <code>completing-read</code> time.  Our hand-rolled <code>affixation-function</code> is a different consumer of the same slot, delivering the annotator inline.  
+</p>
+
+<p>
+Re-enable Marginalia and re-run the original picker:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>marginalia-mode 1<span style="color: #008858;">)</span>
+<span style="color: #008858;">(</span>my-pick-fruit<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+Annotations are back, served by Marginalia's registry-driven version.  The two implementations are interchangeable from the prompt's point of view, and only the <i>provenance</i> of the annotator differs.  When to reach for which becomes a question of who controls the command.  For built-in Emacs prompts and third-party commands you can't edit, Marginalia is your only entry point.  For your own commands, the inline <code>affixation-function</code> is closer to the data, has zero dependency, and is the route the Marginalia author recommends.
+</p>
+
+<p>
+The rest of this post continues with Marginalia in place.  Both routes (the Marginalia registry and the inline <code>affixation-function</code>) can be threaded through the Consult sources in Phase 5.  The takeaway from this aside is that the inline route <i>exists</i>, that it is the recommended default for a completion command you fully control, and that it composes with Vertico, Orderless, and the rest of the completion substrate exactly the way the other VOMPECCC packages do.  
+</p>
+
+<p>
+That being said, I will use the Marginalia registry approach for the rest of this post because you will most often see Marginalia style annotations if you adopt VOMPECCC, and they look nicer with Marginalia's formatting.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-consult" class="outline-2">
+<h2 id="consult"><span class="section-number-2">9.</span> Phase 5: Consult &#x2014; Multi-Source with Narrowing&#xa0;&#xa0;&#xa0;<span class="tag"><span class="consult">consult</span>&#xa0;<span class="sources">sources</span>&#xa0;<span class="narrow">narrow</span></span></h2>
+<div class="outline-text-2" id="text-consult">
+<p>
+Phase 4 was a single prompt over a fruit-only subset, which was enough to demo Marginalia, but it left the corpus's vegetables out and gave us no way to <i>scope</i> the prompt without typing.  What if we want one prompt that holds <i>everything</i> (all categories) in <code>my-produce</code> and lets us flip between fruits and vegetables (and back to all of it) with a single keystroke.
+</p>
+
+<p>
+<a href="https://www.chiply.dev/post-vompeccc#consult">Consult</a> fixes this through its multi-source mechanism: <code>consult--multi</code> takes a list of <i>sources</i>, unifies their candidates into a single prompt, and sets up per-source narrowing keys.  Each source declares its own name, its own narrow key, its own completion category, and its own items.
+</p>
+
+<p>
+The dispatch story in Phase 5 is <i>the same</i> as in Phase 4: the candidate's completion category is whatever the candidate <i>carries</i>.  In Phase 4 we read <code>category</code> off the only candidate type the picker held (a fruit).  In Phase 5 each source produces candidates of one category (<code>fruit</code> for the fruit source, <code>vegetable</code> for the vegetable source) and the source-level <code>:category</code> matches the value the data already declared on every candidate.  The framework reads the value out of the candidate.  <a href="https://www.chiply.dev/post-vompeccc-spot#candidates-as-currency">The <code>spot</code> post</a> uses the same double-stamping pattern, and the per-candidate text property is the authoritative truth, and the source-level <code>:category</code> keeps Consult's metadata in sync.
+</p>
+
+<p>
+Each candidate carries five text properties: <code>category</code> (<code>fruit</code> or <code>vegetable</code>), <code>type</code>, <code>color</code>, <code>season</code>, and <code>price</code>, and is read directly off the candidate by Marginalia, Embark, the annotator, and every action we're about to write.
+</p>
+
+<p>
+Here we define two Consult sources (1 per category) each with its own scoped <code>:history</code> variable so previously-selected fruits and previously-selected vegetables don't get mixed together in any one history list:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">defvar</span> <span style="color: #1f77bb;">my-consult-history-fruit</span> nil
+  <span style="color: #7fff7fff7fff;">"History scoped to the fruit Consult source."</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defvar</span> <span style="color: #1f77bb;">my-consult-history-vegetable</span> nil
+  <span style="color: #7fff7fff7fff;">"History scoped to the vegetable Consult source."</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defvar</span> <span style="color: #1f77bb;">my-consult-source-fruit</span>
+  `<span style="color: #4f54aa;">(</span><span style="color: #ba35af;">:name</span>     <span style="color: #4250ef;">"Fruits"</span>
+    <span style="color: #ba35af;">:narrow</span>   ?f
+    <span style="color: #ba35af;">:category</span> fruit
+    <span style="color: #ba35af;">:history</span>  my-consult-history-fruit
+    <span style="color: #ba35af;">:items</span>    ,<span style="color: #ba35af;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #1f77bb;">()</span> <span style="color: #1f77bb;">(</span>my-produce-of-category 'fruit<span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Consult source for fruits."</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defvar</span> <span style="color: #1f77bb;">my-consult-source-vegetable</span>
+  `<span style="color: #4f54aa;">(</span><span style="color: #ba35af;">:name</span>     <span style="color: #4250ef;">"Vegetables"</span>
+    <span style="color: #ba35af;">:narrow</span>   ?v
+    <span style="color: #ba35af;">:category</span> vegetable
+    <span style="color: #ba35af;">:history</span>  my-consult-history-vegetable
+    <span style="color: #ba35af;">:items</span>    ,<span style="color: #ba35af;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #1f77bb;">()</span> <span style="color: #1f77bb;">(</span>my-produce-of-category 'vegetable<span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Consult source for vegetables."</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+A Consult source plist's most important keys:
+</p>
+
+<ul class="org-ul">
+<li><code>:items</code> is the candidate stream.  A function that returns a list of candidates, called lazily when the prompt opens.  Ours is synchronous because the produce list is local, but for a remote API you would swap <code>:items</code> for <code>:async</code> and <code>consult--dynamic-collection</code> instead.  <a href="https://www.chiply.dev/#async">Phase 8</a> walks through that variant against a faithfully-mocked produce API, and the <a href="https://www.chiply.dev/post-vompeccc-spot#cache"><code>spot</code> post</a> discusses the consumer-side cost when multiple sources share one endpoint.</li>
+<li><code>:narrow ?f</code> binds the character that scopes the prompt to <i>just this source</i>.  Pressing <code>f SPC</code> at the prompt hides every non-fruit candidate.</li>
+<li><code>:category fruit</code> is the completion category that propagates onto every candidate from this source, not via our <code>category</code> text property but via Consult's own <code>multi-category</code> text property, which Consult writes from this very key.  Marginalia and Embark consult that <code>multi-category</code> channel to pick the right annotator and the right keymap per candidate.  <i>We set this key to match the data's <code>category</code> property by hand, so the two declarations stay aligned.</i></li>
+<li><code>:history my-consult-history-fruit</code> is a <i>per-source</i> history list.  Selecting a candidate from this source appends it to this variable (and only this variable), which means the fruit picker can keep its own history and Vertico's <code>M-p</code> / <code>M-n</code> cycle through a list that is meaningfully scoped instead of polluted with every minibuffer interaction in the session.  This per-source scoping is also what makes a per-prompt history-recall command (something like <code>consult-history</code>) useful, which we discuss right after.</li>
+<li><code>:name</code> is the header shown above this source's candidates in the unified list.</li>
+</ul>
+
+<p>
+Two Marginalia registry entries, one per category:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">dolist</span> <span style="color: #4f54aa;">(</span>cat '<span style="color: #ba35af;">(</span>fruit vegetable<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #4f54aa;">(</span>add-to-list 'marginalia-annotators
+               `<span style="color: #ba35af;">(</span>,cat my-annotate-produce none<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+Then the consult command:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">consult-produce-picker</span> <span style="color: #4f54aa;">()</span>
+  <span style="color: #7fff7fff7fff;">"Pick produce with multi-source Consult completion."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">interactive</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #4f54aa;">(</span>consult--multi
+   <span style="color: #ba35af;">(</span>list my-consult-source-fruit
+         my-consult-source-vegetable<span style="color: #ba35af;">)</span>
+   <span style="color: #ba35af;">:prompt</span> <span style="color: #4250ef;">"Produce: "</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+Run it:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>consult-produce-picker<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+When <code>(consult-produce-picker)</code> runs, the prompt opens with the thirty produce items grouped under two bold header lines in the vertical list: <code>Fruits</code> and <code>Vegetables</code>, each followed by the candidates belonging to that source.  
+Every annotation column from Phase 4 is preserved because the annotator is registered against both categories and Consult has tagged each candidate with the right one.
+</p>
+
+<p>
+The new affordance by consult is "<i>narrowing</i>", the ability to scope the prompt to a single source with one keystroke.  Pressing <code>f</code> followed by <code>SPC</code> hides every non-fruit candidate: the twenty fruits become the entire list, and a small indicator in the prompt header shows the narrow state.  Pressing <code>DEL</code> clears the narrow and restores the full thirty-item view.  <code>v SPC</code> narrows to vegetables.
+</p>
+
+<p>
+The features from earlier phases still apply inside a narrowed view, and this is where the independence of VOMPECCC's constituents really shows.  With the list narrowed to fruits, typing <code>@berry</code> further filters to the four berries via the type column we added to the annotator; <code>@red</code> filters to red fruits; <code>~bry</code> flex-matches the <code>berry</code> suffix of the remaining candidates; <code>!blue</code> excludes anything containing <code>blue</code>.  Orderless, Vertico, and Marginalia are all still doing exactly what they did in Phase 4, and they could care less that the candidate source is now two Consult sources instead of one list.
+</p>
+
+<p>
+Note we have another classifying property in each candidate.  The <code>type</code> column in the annotator means <code>@berry</code>, <code>@citrus</code>, <code>@root</code>, <code>@cruciferous</code> are all valid one-component filters on the prompt, and they <i>compose</i> with the source narrow, so <code>f SPC @citrus</code> gives you exactly the four citrus fruits.  The framework keeps <code>type</code> as a <i>searchable</i> axis instead of a <i>narrowing</i> axis.
+</p>
+
+<p>
+The amount of code we wrote for the narrowing, grouping, and per-source history is pretty close to zero.  I like Consult's declarative API in this way: we declared; Consult did.
+</p>
+</div>
+<div id="outline-container-consult-history" class="outline-3">
+<h3 id="consult-history"><span class="section-number-3">9.1.</span> Recalling prior queries with <code>consult-history</code></h3>
+<div class="outline-text-3" id="text-consult-history">
+<p>
+Now that fruit selections land in <code>my-consult-history-fruit</code> and vegetable selections land in <code>my-consult-history-vegetable</code>, two further capabilities become available almost for free.
+</p>
+
+<p>
+The first is the built-in cycle: <code>M-p</code> and <code>M-n</code> walk through the active prompt's history, and because we scoped per source, those cycles only contain entries you actually picked <i>from this source</i>.
+</p>
+
+<p>
+The second is more powerful: <code>consult-history</code>, a Consult command that reads the active history variable, presents its entries in a <i>recursive</i> minibuffer with full Orderless+Vertico+Marginalia goodness, and inserts the chosen entry into the original prompt.  The conventional binding is in <code>minibuffer-local-map</code>:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">setq</span> enable-recursive-minibuffers t<span style="color: #008858;">)</span>
+<span style="color: #008858;">(</span>keymap-set minibuffer-local-map <span style="color: #4250ef;">"C-r"</span> #'consult-history<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+The <code>enable-recursive-minibuffers</code> setting is a prerequisite: <code>consult-history</code> opens a <i>new</i> minibuffer prompt <i>while another is already active</i>, and Emacs's default is to refuse that.  Most VOMPECCC configurations turn it on already.
+</p>
+
+<p>
+<b>Demo 1: recall a previous selection.</b>  Run <code>(consult-produce-picker)</code> and pick <code>cherry</code>.  Run it again, and at the empty prompt press <code>C-r</code>.  A second minibuffer opens listing the active source's history; <code>cherry</code> is at the top.  Pick it (or flex-match <code>~chy</code>) and <code>cherry</code> is inserted into the original prompt &#x2014; <code>RET</code> confirms it.
+</p>
+
+<p>
+This is the everyday case: the items you reach for repeatedly are one keystroke and one history-pick away on every subsequent run.  Since the history is per-source, narrowing first with <code>f SPC</code> or <code>v SPC</code> scopes <code>C-r</code> to <i>just</i> that source's history.
+</p>
+
+<p>
+<b>Demo 2: recall a complex Orderless query.</b>  Selections in history are useful, but the bigger win is recalling <i>queries</i>, for example, something like the complex multi-component Orderless filters you spent twenty seconds composing.
+</p>
+
+<p>
+This is a behavior of consult history that is not so obvious.  The trick is that, by default, <code>completing-read</code> adds whatever it <i>returns</i> to the history variable, and what it returns is the selected candidate.  To make the typed query the return value instead, press <code>M-RET</code> (<code>vertico-exit-input</code>) at the prompt.  This commits the literal minibuffer contents rather than the highlighted candidate, regardless of whether <code>:require-match</code> is on.
+</p>
+
+<p>
+Run the picker, narrow with <code>f SPC</code>, and type <code>summer,!blue,@red</code>.  Instead of pressing <code>RET</code> to pick a fruit, press <code>M-RET</code>.  The minibuffer closes and the returned string is the literal <code>summer,!blue,@red</code>, and that is what lands in <code>my-consult-history-fruit</code>.
+</p>
+
+<p>
+Run the picker again, narrow with <code>f SPC</code>, and hit <code>C-r</code>.  <code>summer,!blue,@red</code> is at the top of history.  Pick it, and the query is restored in the prompt, ready to be tweaked or <code>RET</code>-confirmed against the same filtered set.
+</p>
+
+<p>
+<b>Demo 3: save typed input on every exit.</b>  If you'd rather not have to remember <code>M-RET</code>, and you're willing to accept some history pollution, a <code>minibuffer-exit-hook</code> can capture the typed input alongside the selection on every exit:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">my-save-typed-input-to-history</span> <span style="color: #4f54aa;">()</span>
+  <span style="color: #7fff7fff7fff;">"Add minibuffer input to history before exit, alongside the selection."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">when-let*</span> <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>hist minibuffer-history-variable<span style="color: #1f77bb;">)</span>
+              <span style="color: #1f77bb;">(</span><span style="color: #b65050;">(</span>symbolp hist<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+              <span style="color: #1f77bb;">(</span><span style="color: #b65050;">(</span>not <span style="color: #4250ef;">(</span>eq hist t<span style="color: #4250ef;">)</span><span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+              <span style="color: #1f77bb;">(</span>input <span style="color: #b65050;">(</span>minibuffer-contents-no-properties<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+              <span style="color: #1f77bb;">(</span><span style="color: #b65050;">(</span>not <span style="color: #4250ef;">(</span>string-empty-p input<span style="color: #4250ef;">)</span><span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span>add-to-history hist input<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span>add-hook 'minibuffer-exit-hook #'my-save-typed-input-to-history<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+With the hook in place, every exit pushes the <i>current contents of the minibuffer</i> to history.  <code>RET</code> on <code>raspberry</code> after typing <code>summer,!blue,@red</code> now adds <i>both</i> <code>summer,!blue,@red</code> and <code>raspberry</code> to history.  <code>C-r</code> shows both.  The cost is that history gets longer, including incomplete queries you abandoned mid-typing.  But consider you also have the fully feature ICR experience in <code>consult-history</code>, so in my opinion, this is a non-issue.
+</p>
+
+<p>
+Indeed, architecturally, history is one more consumer of the same Emacs primitive every other phase has been consuming.  <code>completing-read</code> takes a HIST argument and updates that variable on selection, and Consult's per-source <code>:history</code> key just threads that argument per source.  <code>consult-history</code> reads the variable.  The <code>minibuffer-exit-hook</code> reads the buffer's typed contents.  <code>M-RET</code> changes <i>what gets returned</i> from the prompt and therefore <i>what gets stored</i>.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-embark" class="outline-2">
+<h2 id="embark"><span class="section-number-2">10.</span> Phase 6: Embark &#x2014; Actions&#xa0;&#xa0;&#xa0;<span class="tag"><span class="embark">embark</span>&#xa0;<span class="actions">actions</span></span></h2>
+<div class="outline-text-2" id="text-embark">
+<p>
+We can <i>select</i> a produce item, but we still can't <i>do</i> anything with it.  
+</p>
+
+<p>
+So far the picker's job has ended at returning a string.  <a href="https://www.chiply.dev/post-vompeccc#embark">Embark</a> is the package that adds a layer of category-contextual actions on top of any completion prompt and provides a keyboard-driven context menu whose contents depend on what kind of candidate is highlighted.
+</p>
+
+<p>
+It's useful to think of Embark as similar to a left-click or 'context menu' in traditional UIs.
+</p>
+
+<p>
+We'll define the minimum set of actions needed to demonstrate Embark's three headline features:
+</p>
+
+<ol class="org-ol">
+<li><b><code>embark-act</code> on a single candidate (the basic case)</b>: an <code>inspect</code> action that pops a buffer with the item's full plist.</li>
+<li><b><code>embark-act-all</code> on every visible candidate (multi-cardinality)</b>: an <code>add-to-cart</code> action that appends to a <code>*Cart*</code> buffer, which we will invoke against every currently visible item at once.</li>
+<li><b>Per-category keymap dispatch (context-sensitivity)</b>: vegetables get a <code>roast</code> action that fruits don't; citrus fruits get a <code>juice</code> action that other fruits don't.  These are specializations side by side, by two different mechanisms in Embark: the vegetable specialization rides on the Consult source's <code>:category</code> key (forwarded to Embark via Consult's <code>multi-category</code> channel), while the citrus specialization rides on an Embark <i>transformer</i> <i>we</i> write that reads the candidate's <code>type</code> property.</li>
+</ol>
+</div>
+<div id="outline-container-embark-actions" class="outline-3">
+<h3 id="embark-actions"><span class="section-number-3">10.1.</span> The Actions</h3>
+<div class="outline-text-3" id="text-embark-actions">
+<p>
+Each action is a regular interactive command that takes the candidate string as its argument.  Embark passes the current candidate when the user triggers the action.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">my-inspect-produce</span> <span style="color: #4f54aa;">(</span>cand<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Pop a buffer showing the text properties carried by produce CAND."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">interactive</span> <span style="color: #4250ef;">"sProduce: "</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">let</span> <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>props <span style="color: #b65050;">(</span>text-properties-at 0 cand<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+        <span style="color: #1f77bb;">(</span>buf <span style="color: #b65050;">(</span>get-buffer-create <span style="color: #4250ef;">"*Produce Inspect*"</span><span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span><span style="color: #6052cf;">with-current-buffer</span> buf
+      <span style="color: #1f77bb;">(</span>erase-buffer<span style="color: #1f77bb;">)</span>
+      <span style="color: #1f77bb;">(</span>insert <span style="color: #b65050;">(</span>format <span style="color: #4250ef;">";; %s\n"</span> cand<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+      <span style="color: #1f77bb;">(</span>pp props <span style="color: #b65050;">(</span>current-buffer<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+      <span style="color: #1f77bb;">(</span>goto-char <span style="color: #b65050;">(</span>point-min<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+      <span style="color: #1f77bb;">(</span>emacs-lisp-mode<span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span>display-buffer buf<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">my-add-to-cart</span> <span style="color: #4f54aa;">(</span>cand<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Append produce CAND to the *Cart* buffer."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">interactive</span> <span style="color: #4250ef;">"sProduce: "</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">let</span> <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>price <span style="color: #b65050;">(</span>get-text-property 0 'price cand<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span><span style="color: #6052cf;">with-current-buffer</span> <span style="color: #1f77bb;">(</span>get-buffer-create <span style="color: #4250ef;">"*Cart*"</span><span style="color: #1f77bb;">)</span>
+      <span style="color: #1f77bb;">(</span>goto-char <span style="color: #b65050;">(</span>point-max<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+      <span style="color: #1f77bb;">(</span>insert <span style="color: #b65050;">(</span>format <span style="color: #4250ef;">"- %-12s ($%.2f)\n"</span> cand price<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span>message <span style="color: #4250ef;">"Added %s to cart"</span> cand<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">my-make-juice</span> <span style="color: #4f54aa;">(</span>cand<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Juice the citrus fruit CAND."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">interactive</span> <span style="color: #4250ef;">"sFruit: "</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #4f54aa;">(</span>message <span style="color: #4250ef;">"&#127865; Juicing %s!"</span> cand<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">my-roast-vegetable</span> <span style="color: #4f54aa;">(</span>cand<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Roast the vegetable CAND."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">interactive</span> <span style="color: #4250ef;">"sVegetable: "</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #4f54aa;">(</span>message <span style="color: #4250ef;">"&#128293; Roasting %s!"</span> cand<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+Each action reads whatever properties it needs off the candidate, and then does something domain-specific.  No Embark machinery leaks into the action body, and Embark's only job is to <i>invoke</i> the action with the right candidate.
+</p>
+</div>
+</div>
+<div id="outline-container-embark-keymaps" class="outline-3">
+<h3 id="embark-keymaps"><span class="section-number-3">10.2.</span> The Keymaps</h3>
+<div class="outline-text-3" id="text-embark-keymaps">
+<p>
+Embark actions are bound in per-category keymaps.  We define one general map per top-level <code>category</code> (one for fruits, one for vegetables), and then we define a specialized citrus map that inherits from the fruit map and adds <code>j</code> (for juice 🍹):
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">defvar-keymap</span> my-fruit-general-map
+  <span style="color: #ba35af;">:parent</span> embark-general-map
+  <span style="color: #ba35af;">:doc</span> <span style="color: #7fff7fff7fff;">"Embark actions applicable to any fruit."</span>
+  <span style="color: #4250ef;">"i"</span> #'my-inspect-produce
+  <span style="color: #4250ef;">"a"</span> #'my-add-to-cart<span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defvar-keymap</span> my-vegetable-general-map
+  <span style="color: #ba35af;">:parent</span> embark-general-map
+  <span style="color: #ba35af;">:doc</span> <span style="color: #7fff7fff7fff;">"Embark actions applicable to any vegetable."</span>
+  <span style="color: #4250ef;">"i"</span> #'my-inspect-produce
+  <span style="color: #4250ef;">"a"</span> #'my-add-to-cart
+  <span style="color: #4250ef;">"r"</span> #'my-roast-vegetable<span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defvar-keymap</span> my-fruit-citrus-map
+  <span style="color: #ba35af;">:parent</span> my-fruit-general-map
+  <span style="color: #ba35af;">:doc</span> <span style="color: #7fff7fff7fff;">"Embark actions for citrus (fruit actions + juicing)."</span>
+  <span style="color: #4250ef;">"j"</span> #'my-make-juice<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+<code>:parent embark-general-map</code> gives us the built-in defaults (copy-as-kill, describe, insert, etc.) on top of our domain-specific actions.  <code>:parent my-fruit-general-map</code> on the citrus map means citrus candidates inherit <code>i</code> and <code>a</code> from the fruit general map and add <code>j</code> on top.
+</p>
+</div>
+</div>
+<div id="outline-container-embark-transformer" class="outline-3">
+<h3 id="embark-transformer"><span class="section-number-3">10.3.</span> The transformer: refining <code>fruit</code> to <code>fruit-citrus</code></h3>
+<div class="outline-text-3" id="text-embark-transformer">
+<p>
+We have two dispatch problems in this phase, and they look symmetric on the surface:
+</p>
+
+<ol class="org-ol">
+<li><b>Fruit vs. vegetable.</b>  Each candidate already knows whether it is a fruit or a vegetable &#x2014; the source declared it, and Consult propagated that source-level <code>:category</code> onto each candidate via the <code>multi-category</code> text property.  We want Embark to pick <code>my-fruit-general-map</code> for fruits and <code>my-vegetable-general-map</code> for vegetables.</li>
+
+<li><b>Citrus refinement.</b>  Within fruits, we want citrus candidates to additionally get the <code>j</code> juice action via <code>my-fruit-citrus-map</code>.  This is a refinement <i>below</i> the source category.</li>
+</ol>
+
+<p>
+The corpus already keeps two clean axes for these: <code>category</code> for top-level kind (<code>fruit</code> or <code>vegetable</code>) and <code>type</code> for fine-grained classification (<code>pome</code>, <code>berry</code>, <code>citrus</code>, &#x2026;).  We don't <i>want</i> to declare <code>citrus</code> as a third completion category &#x2014; that would collapse the two axes back into one, force the data's <code>category</code> field to mean both "fruit-vs-vegetable" <i>and</i> "this particular kind of fruit", and the next refinement (say, expensive citrus) would force yet another category symbol.  The right tool is Embark's <i>transformer</i> mechanism: keep the framework's category vocabulary flat (just <code>fruit</code> and <code>vegetable</code>), and specialize <i>below</i> that vocabulary by reading additional fields off the candidate.
+</p>
+
+<p>
+A transformer is a function attached to a category in <code>embark-transformer-alist</code>.  When Embark is about to dispatch on a candidate, it looks up the prompt's category in that alist; if it finds a transformer, it calls the transformer once with the original type and target.  The transformer returns a refined <code>(TYPE . TARGET)</code> cons, and Embark dispatches on that refined type.
+</p>
+
+<p>
+Now the load-bearing detail: <i>Embark applies the transformer exactly once.</i>  Look at <code>embark.el</code>'s dispatch path and you'll see <code>(if-let (transform (alist-get type embark-transformer-alist)) ...)</code> &#x2014; a single <code>if-let</code>, no recursion, no chain.  The transformer for the original prompt type fires, returns a refined type, and Embark dispatches on that refined type without consulting the alist a second time.
+</p>
+
+<p>
+This is consequential when Consult is in the picture.  <code>consult--multi</code> sets the prompt's completion-metadata category to <code>multi-category</code> (not <code>fruit</code> or <code>vegetable</code>) and stamps each candidate with a <code>multi-category</code> text property holding <code>(SOURCE-CATEGORY . CAND)</code>.  Embark ships a built-in transformer registered on <code>multi-category</code> (<code>embark--refine-multi-category</code>) that extracts the source category from that property and returns <code>(fruit . CAND)</code> or <code>(vegetable . CAND)</code>.  But that's the only transformer Embark will run.  If we naively wrote a <code>fruit</code> transformer and registered it on <code>fruit</code>, <i>it would never fire</i> in our prompt, because the prompt's category is <code>multi-category</code> and Embark only consults the alist once, against that original key.
+</p>
+
+<p>
+So in a multi-category prompt, the <code>multi-category</code> transformer is the only integration point for any refinement below the source level.  We replace Embark's built-in with our own that does both jobs in a single pass: the same source-category extraction (delegated to the built-in helper), plus our citrus refinement on top.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">my-multi-category-transformer</span> <span style="color: #4f54aa;">(</span>type cand<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Refine `</span><span style="color: #065fff;">multi-category</span><span style="color: #7fff7fff7fff;">' candidates with citrus refinement layered on.
+Embark applies the prompt-category transformer exactly once, so any
+per-source refinement must happen inside this single function.  We
+delegate to Embark's built-in `</span><span style="color: #065fff;">embark--refine-multi-category</span><span style="color: #7fff7fff7fff;">' for the
+source-category extraction, then refine `</span><span style="color: #065fff;">fruit</span><span style="color: #7fff7fff7fff;">' to `</span><span style="color: #065fff;">fruit-citrus</span><span style="color: #7fff7fff7fff;">' when
+the candidate's `</span><span style="color: #065fff;">type</span><span style="color: #7fff7fff7fff;">' property is `</span><span style="color: #065fff;">citrus</span><span style="color: #7fff7fff7fff;">'."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">let</span> <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>refined <span style="color: #b65050;">(</span>embark--refine-multi-category type cand<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span><span style="color: #6052cf;">if</span> <span style="color: #1f77bb;">(</span><span style="color: #6052cf;">and</span> <span style="color: #b65050;">(</span>eq <span style="color: #4250ef;">(</span>car refined<span style="color: #4250ef;">)</span> 'fruit<span style="color: #b65050;">)</span>
+             <span style="color: #b65050;">(</span>eq <span style="color: #4250ef;">(</span>get-text-property 0 'type cand<span style="color: #4250ef;">)</span> 'citrus<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+        <span style="color: #1f77bb;">(</span>cons 'fruit-citrus <span style="color: #b65050;">(</span>cdr refined<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+      refined<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">setf</span> <span style="color: #4f54aa;">(</span>alist-get 'multi-category embark-transformer-alist<span style="color: #4f54aa;">)</span>
+      #'my-multi-category-transformer<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+Then we register one keymap per target type.  Every fruit gets the general fruit map, citrus gets the specialized one (via our transformer's refinement), and every vegetable gets the vegetable map:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>add-to-list 'embark-keymap-alist '<span style="color: #4f54aa;">(</span>fruit        . my-fruit-general-map<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">(</span>add-to-list 'embark-keymap-alist '<span style="color: #4f54aa;">(</span>fruit-citrus . my-fruit-citrus-map<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">(</span>add-to-list 'embark-keymap-alist '<span style="color: #4f54aa;">(</span>vegetable    . my-vegetable-general-map<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+What about <code>embark-act-all</code> over a candidate set that spans both sources?  When all candidates share a refined type (after our transformer runs), Embark dispatches on that unified type &#x2014; so a fruits-only narrowing dispatches on <code>fruit</code>, and a vegetables-only narrowing dispatches on <code>vegetable</code>.  When the set spans sources (e.g., a cross-cutting <code>@summer</code> filter), Embark falls back to the original prompt category, <code>multi-category</code>.  We register a fallback keymap so cross-source <code>embark-act-all</code> still has <code>i</code> and <code>a</code> available:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>add-to-list 'embark-keymap-alist '<span style="color: #4f54aa;">(</span>multi-category . my-fruit-general-map<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+This is the integration, end to end.  <code>consult--multi</code> sets the prompt category to <code>multi-category</code> and stamps each candidate with a <code>multi-category</code> text property holding the source category.  Embark looks up <code>multi-category</code> in <code>embark-transformer-alist</code> and runs our transformer, which extracts the source category (via the built-in helper), then refines <code>fruit</code> to <code>fruit-citrus</code> when the candidate's <code>type</code> property is <code>citrus</code>.  Embark dispatches on the refined type, finds the matching keymap in <code>embark-keymap-alist</code>, and opens it.  One transformer, three keymap entries plus a fallback &#x2014; all riding on the per-source <code>:category</code> we declared in Phase 5 and the <code>type</code> field we put on every candidate at the top of the post.
+</p>
+</div>
+</div>
+<div id="outline-container-embark-demo" class="outline-3">
+<h3 id="embark-demo"><span class="section-number-3">10.4.</span> The Demo</h3>
+<div class="outline-text-3" id="text-embark-demo">
+<p>
+Assuming you have <code>embark-act</code> bound somewhere (the canonical binding is <code>C-.</code>; if you don't, evaluate <code>(keymap-global-set "C-." #'embark-act)</code> first):
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>consult-produce-picker<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+Let's start by acting on a single candidate.  Run the picker, narrow or scroll until <code>apple</code> is highlighted, and press <code>C-.</code>.  A small keymap-hint popup appears, listing the action keys available for this candidate: <code>i</code> for inspect, <code>a</code> for add-to-cart, plus everything <code>embark-general-map</code> inherits.  Pressing <code>i</code> closes the popup, closes the minibuffer, and pops open a new buffer called <code>*Produce Inspect*</code> showing the apple's text properties pretty-printed: a comment line <code>;; apple</code> followed by <code>(category fruit type pome color "red" season "fall" price 1.29)</code>.  Embark invoked <code>my-inspect-produce</code> with the candidate string; our action grabbed the candidate's text-property plist via <code>text-properties-at</code> and handed it to <code>pp</code>.
+</p>
+
+<p>
+Now clear the prompt and scroll to <code>lemon</code>.  Press <code>C-.</code>.  The menu is different this time!  <code>i</code> and <code>a</code> are still there, but there is a third entry: <i><code>j</code> juice</i>.  Inside our <code>multi-category</code> transformer, the source-category extraction returns <code>fruit</code>, and then the citrus check sees <code>(get-text-property 0 'type cand)</code> = <code>citrus</code> and refines the dispatch type to <code>fruit-citrus</code>.  Embark looks up <code>fruit-citrus</code> in the keymap alist, finds <code>my-fruit-citrus-map</code> (which inherits the <code>i</code> and <code>a</code> bindings from the general map and adds <code>j</code> on top), and presents it after <code>embark-act</code>.  Press <code>j</code> and <code>🍹 Juicing lemon!</code> flashes into the echo area.
+</p>
+
+<p>
+Try <code>embark-act</code> on <code>strawberry</code>.  The popup is back to just <code>i</code> and <code>a</code>, with no <code>j</code> in sight.  A strawberry's <code>type</code> is <code>berry</code>, so the citrus branch of our transformer doesn't fire, the refined type stays <code>fruit</code>, and Embark picks <code>my-fruit-general-map</code>.  Now try <code>carrot</code>: the popup is <code>i a r</code>.  <i><code>r</code> roast</i> is there because <code>carrot</code> came from the vegetable source &#x2014; our transformer extracts <code>vegetable</code> from <code>multi-category</code>, the citrus branch is irrelevant (the source category is not <code>fruit</code>), and Embark dispatches on <code>vegetable</code>.
+</p>
+
+<p>
+For the multi-candidate case, start the picker again and narrow to fruits with <code>f SPC</code>, then type <code>@summer</code> to filter to summer fruits within fruits.  The list collapses to the summer fruits.  Press <code>embark-act-all</code> (the canonical binding is <code>A</code> from the <code>embark-act</code> popup, or <code>C-u C-.</code> directly).  Embark prompts for a single action to apply to <i>every visible candidate</i>; press <code>a</code> for add-to-cart.  In one keystroke, all ten summer fruits are appended to the <code>*Cart*</code> buffer, one per line, each with its price.  You can also select individual candidates with <code>embark-select</code> (which I have bound to <code>C-SPC</code>).
+</p>
+
+<p>
+Now clear the narrow and try <code>@summer</code> across the full produce corpus.  Hit <code>embark-act-all</code>, press <code>a</code> for add-to-cart.  All thirteen go into <code>*Cart*</code>.  This is where the <code>multi-category</code> fallback we registered earlier comes in handy, because the candidate set spans both sources, embark dispatches against the <code>multi-category</code> type, and the fallback gives us <code>i</code> and <code>a</code> (the actions defined on <b>every</b> produce item).  Type-specific actions like <code>j</code> and <code>r</code> aren't available in this state, which makes logical sense, because a single keystroke can't simultaneously juice a citrus and roast a vegetable.
+</p>
+
+<p>
+The same text properties that Marginalia was reading in Phase 4 are what the action functions and the transformer are reading now.  Three different packages are cooperating, on three different hooks, off the <i>same</i> candidate, without ever knowing about each other.
+</p>
+</div>
+</div>
+<div id="outline-container-embark-collect-export" class="outline-3">
+<h3 id="embark-collect-export"><span class="section-number-3">10.5.</span> Collect and export</h3>
+<div class="outline-text-3" id="text-embark-collect-export">
+<p>
+So far the picker has been a <i>selection</i> surface: pick something and act on it.  
+</p>
+
+<p>
+Embark provides two further commands that promote the candidate list itself into a first-class buffer.
+</p>
+
+<p>
+<b><code>embark-collect</code></b> snapshots the current candidate set into a fresh <code>*Embark Collect*</code> buffer with the original keymap dispatch still attached to each row.  Run the picker, type <code>@summer</code> to narrow to summer items across both sources, then <code>M-x embark-collect</code> (or invoke <code>embark-act</code> with a prefix arg and pick <code>embark-collect</code>).  The thirteen summer items land in a buffer that outlives the minibuffer; press <code>embark-act</code> on <code>cherry</code> and the fruit map dispatches; press <code>embark-act</code> on <code>tomato</code> and the vegetable map dispatches.  No registration is needed; <code>embark-collect</code> works on any candidate set automatically.
+</p>
+
+<p>
+<b><code>embark-export</code></b> goes one step further.  Where <code>collect</code> produces a generic buffer of strings, <code>export</code> <i>materializes</i> the candidates into the major mode appropriate to their type.  File candidates become a Dired buffer; buffer candidates become an Ibuffer; grep results become a wgrep-editable buffer; etc&#x2026;.  For our produce, the natural target is Emacs's built-in <code>tabulated-list-mode</code>.
+</p>
+
+<p>
+We register a per-category exporter the same way we registered keymaps in <a href="https://www.chiply.dev/#embark-keymaps">The Keymaps</a>.  The exporter takes the list of candidate strings and produces the target buffer:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">my-export-produce-tabulated</span> <span style="color: #4f54aa;">(</span>candidates<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Export produce CANDIDATES into a tabulated-list buffer."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">let</span> <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>buf <span style="color: #b65050;">(</span>get-buffer-create <span style="color: #4250ef;">"*Produce*"</span><span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span><span style="color: #6052cf;">with-current-buffer</span> buf
+      <span style="color: #1f77bb;">(</span>tabulated-list-mode<span style="color: #1f77bb;">)</span>
+      <span style="color: #1f77bb;">(</span><span style="color: #6052cf;">setq</span> tabulated-list-format
+            <span style="color: #b65050;">[</span><span style="color: #4250ef;">(</span><span style="color: #4250ef;">"Name"</span>   14 t<span style="color: #4250ef;">)</span>
+             <span style="color: #4250ef;">(</span><span style="color: #4250ef;">"Cat"</span>     10 t<span style="color: #4250ef;">)</span>
+             <span style="color: #4250ef;">(</span><span style="color: #4250ef;">"Type"</span>   13 t<span style="color: #4250ef;">)</span>
+             <span style="color: #4250ef;">(</span><span style="color: #4250ef;">"Color"</span>  10 t<span style="color: #4250ef;">)</span>
+             <span style="color: #4250ef;">(</span><span style="color: #4250ef;">"Season"</span> 12 t<span style="color: #4250ef;">)</span>
+             <span style="color: #4250ef;">(</span><span style="color: #4250ef;">"Price"</span>   8 t<span style="color: #4250ef;">)</span><span style="color: #b65050;">]</span><span style="color: #1f77bb;">)</span>
+      <span style="color: #1f77bb;">(</span><span style="color: #6052cf;">setq</span> tabulated-list-entries
+            <span style="color: #b65050;">(</span>mapcar
+             <span style="color: #4250ef;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #008858;">(</span>cand<span style="color: #008858;">)</span>
+               <span style="color: #008858;">(</span>list cand
+                     <span style="color: #6052cf;">(</span>vector <span style="color: #a45f22;">(</span>substring-no-properties cand<span style="color: #a45f22;">)</span>
+                             <span style="color: #a45f22;">(</span>symbol-name <span style="color: #008858;">(</span>get-text-property 0 'category cand<span style="color: #008858;">)</span><span style="color: #a45f22;">)</span>
+                             <span style="color: #a45f22;">(</span>symbol-name <span style="color: #008858;">(</span>get-text-property 0 'type cand<span style="color: #008858;">)</span><span style="color: #a45f22;">)</span>
+                             <span style="color: #a45f22;">(</span>get-text-property 0 'color cand<span style="color: #a45f22;">)</span>
+                             <span style="color: #a45f22;">(</span>get-text-property 0 'season cand<span style="color: #a45f22;">)</span>
+                             <span style="color: #a45f22;">(</span>format <span style="color: #4250ef;">"$%.2f"</span> <span style="color: #008858;">(</span>get-text-property 0 'price cand<span style="color: #008858;">)</span><span style="color: #a45f22;">)</span><span style="color: #6052cf;">)</span><span style="color: #008858;">)</span><span style="color: #4250ef;">)</span>
+             candidates<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+      <span style="color: #1f77bb;">(</span>tabulated-list-init-header<span style="color: #1f77bb;">)</span>
+      <span style="color: #1f77bb;">(</span>tabulated-list-print<span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span>pop-to-buffer buf<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">dolist</span> <span style="color: #4f54aa;">(</span>cat '<span style="color: #ba35af;">(</span>fruit fruit-citrus vegetable multi-category<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #4f54aa;">(</span>add-to-list 'embark-exporters-alist
+               <span style="color: #ba35af;">(</span>cons cat #'my-export-produce-tabulated<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+The exporter reaches for the same text properties that the annotator and the actions read from.  Once again, the candidate-as-currency convention is being leveraged.
+</p>
+
+<p>
+The four registrations are worth a moment.  <code>embark-export</code> unifies the candidate set's type by calling our transformer on every candidate and checking that they all produce the same refined type (<code>(cl-every ...)</code> in <code>embark--maybe-transform-candidates</code>).  When all candidates are vegetables, our transformer returns <code>vegetable</code> for each, unification succeeds, and Embark dispatches on <code>vegetable</code>.  Same for an all-citrus filter (<code>f SPC @citrus</code> → all <code>fruit-citrus</code>) or an all-non-citrus filter.  But the obvious case (narrow to fruits with <code>f SPC</code>) gives a <i>mix</i> of citrus and non-citrus, which our transformer refines to two different types (<code>fruit-citrus</code> and <code>fruit</code>).  Unification fails, and Embark falls back to the prompt's original category: <code>multi-category</code>.  Registering our exporter on <code>multi-category</code> as well makes the export work in that mixed-but-still-produce case.
+</p>
+
+<p>
+A trade-off worth being honest about: that <code>multi-category</code> registration is <i>shared</i> with every other <code>consult--multi</code> prompt in the session.  In a real package, you'd want to guard the exporter against non-produce candidates, or scope the registration more tightly.  For this walkthrough we accept the broad registration and move on.
+</p>
+
+<p>
+Run the picker, narrow to fruits with <code>f SPC</code>, then <code>M-x embark-export</code> (or <code>embark-act</code> with prefix arg, then <code>E</code>).  A <code>*Produce*</code> buffer pops open in tabulated-list mode:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>consult-produce-picker<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<pre class="example" id="orgc470412">
+Name           Cat       Type          Color      Season       Price
+apple          fruit     pome          red        fall        $1.29
+pear           fruit     pome          green      fall        $1.79
+strawberry     fruit     berry         red        spring      $3.99
+blueberry      fruit     berry         blue       summer      $4.99
+raspberry      fruit     berry         red        summer      $5.99
+...
+</pre>
+
+<p>
+Every column is sortable from its header (the trailing <code>t</code> flag in <code>tabulated-list-format</code> turns sortability on per-column); <code>n</code> and <code>p</code> move between rows.  Since each row's <code>tabulated-list-id</code> is the original propertized candidate, <code>embark-act</code> on a row still dispatches to the right keymap based on category, including the citrus juicer via the transformer.  <code>embark-act</code> on the <code>cherry</code> row offers <code>i a</code> (general fruit); <code>embark-act</code> on <code>lemon</code> offers <code>i a j</code> (citrus, refined by the transformer); <code>embark-act</code> on a row exported from a vegetable narrowing would offer <code>i a r</code> (vegetable).  Nothing changes about the per-candidate dispatch just because the candidates moved into a major mode, which is very convenient!  This is one of my favourite things about Embark.  It works on minibuffer candidates in the all-too-common ICR setting, but it also works on any arbitrary piece of text in Emacs.  With Embark, literally everything in Emacs becomes left-clickable in this way.
+</p>
+
+<p>
+Cross-cutting filters (e.g., <code>@summer</code> spanning fruits and vegetables) also fall back to <code>multi-category</code> for the same reason (the candidates' refined types differ) so the same registration carries them through.  <code>embark-collect</code> remains available as a finer-grained alternative when you want a generic candidate-set buffer rather than a tabulated table.
+</p>
+
+<p>
+The architectural take: <code>embark-export</code> is <i>not</i> a Consult feature, <i>not</i> a Marginalia feature, <i>not</i> part of any pipeline our other phases set up.  It is an Embark feature that works with any <code>completing-read</code>-driven prompt that has a category and a registered exporter.  And the exporter we wrote is one more consumer of the candidate's text properties alongside the annotator (Phase 4), the action functions (this phase), the transformer (this phase), and the per-category keymap dispatch (also this phase).  If you ever decide a tabulated list isn't the right export target (maybe a csv-mode or org-mode would be better) swap the exporter function and every other layer of the picker stays exactly where it is.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-prescient" class="outline-2">
+<h2 id="prescient"><span class="section-number-2">11.</span> Phase 7: Prescient &#x2014; Recency and Frequency Sorting&#xa0;&#xa0;&#xa0;<span class="tag"><span class="prescient">prescient</span>&#xa0;<span class="sorting">sorting</span></span></h2>
+<div class="outline-text-2" id="text-prescient">
+<p>
+The last concern from <a href="https://www.chiply.dev/post-vompeccc#hidden-complexity">the orthogonal six</a> is <i>sorting</i>.
+</p>
+
+<p>
+So far, sorting has been incidental.  Vertico ships a default sort that draws on minibuffer history, but it ignores frequency entirely and resets when Emacs restarts.  <a href="https://www.chiply.dev/post-vompeccc#prescient">Prescient</a> is the dedicated package for this concern: it computes a combined <i>frecency</i> score (recency + frequency) per candidate and hands it to Vertico as the sort function.  With <code>prescient-persist-mode</code> the score survives Emacs restarts; even without it, the score updates from the very first selection.
+</p>
+
+<p>
+That last point is what makes Prescient demonstrable in a from-scratch walkthrough.  The score for a never-selected candidate is zero.  Pick a candidate once and its score jumps above zero, putting it at the top of the next prompt.  One selection is enough to see the effect.
+</p>
+
+<p>
+One wrinkle to acknowledge before the setup.  Of the six VOMPECCC packages we are using, Prescient is the only one that bundles two concerns: sorting (the part we want here) <i>and</i> its own filtering style.  <code>vertico-prescient-mode</code> toggles both by default &#x2014; which would replace the Orderless setup from Phase 3 and silently break the custom dispatchers (<code>~</code>, <code>!</code>, backtick, <code>@</code>) we have been relying on for the last four phases.  <a href="https://www.chiply.dev/post-vompeccc#prescient">Post 2</a> flags this same two-concern split and notes the common workaround: keep Orderless for filtering, take Prescient's sort, and disable the filter takeover.  That is what we do here:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">setq</span> vertico-prescient-enable-filtering nil<span style="color: #008858;">)</span>
+<span style="color: #008858;">(</span>vertico-prescient-mode 1<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+This is the entire prescient integration.  (Adding <code>(prescient-persist-mode 1)</code> would persist scores across Emacs sessions; we leave it off here so the demo's state stays bounded to this single Emacs session.)
+</p>
+
+<p>
+This demo is simple.  Run the picker once, select an item, then re-run.  The item we just picked will be the first in the list. 
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>consult-produce-picker<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+All five layers continue untouched, while a sixth package quietly improves the order in which their candidates land on screen.
+</p>
+</div>
+</div>
+<div id="outline-container-async" class="outline-2">
+<h2 id="async"><span class="section-number-2">12.</span> Phase 8: Async &#x2014; Going Remote with <code>consult--dynamic-collection</code>&#xa0;&#xa0;&#xa0;<span class="tag"><span class="async">async</span>&#xa0;<span class="consult">consult</span>&#xa0;<span class="remote">remote</span></span></h2>
+<div class="outline-text-2" id="text-async">
+<p>
+The picker we have works because the entire produce corpus is local: <code>my-produce</code> is a literal thirty-item list, and each Consult source's <code>:items</code> callback returns its slice synchronously.  Real-world sources are usually remote, and the <code>spot</code> post demonstrates this w/r/t the Spotify API.  Filtering at the Emacs side stops being viable once the corpus has thousands or millions of entries, and you have to push the query to the server and let the server tell you which candidates match.
+</p>
+
+<p>
+Consult ships <code>consult--dynamic-collection</code> for exactly this case.  It wraps a completion function so that each keystroke fires a debounced, cancellable query.  The function you write only has to answer <i>"given this query string, what are the candidates?"</i>  Consult handles the debouncing (default ~200ms via <code>consult-async-input-debounce</code>), the cancellation of stale responses (via <code>while-no-input</code>), and the display refresh.
+</p>
+</div>
+<div id="outline-container-async-mock" class="outline-3">
+<h3 id="async-mock"><span class="section-number-3">12.1.</span> Mocking the API</h3>
+<div class="outline-text-3" id="text-async-mock">
+<p>
+We don't have a real produce service to hit, but we can mock one faithfully enough to demonstrate the pattern.  Real search backends (Spotify, GitHub, Algolia, Slack, &#x2026;) almost always do something <i>fuzzier</i> than literal substring matching, so the mock matches that style.  Each character of the query must appear in the candidate's name in order, possibly with gaps in between, case-insensitively.  The mock takes a query string, sleeps 😴 to simulate network round-trip, and returns the matches:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">defvar</span> <span style="color: #1f77bb;">my-mock-api-latency</span> 0.1
+  <span style="color: #7fff7fff7fff;">"Simulated API latency in seconds.  Set to 0 to disable the sleep."</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defvar</span> <span style="color: #1f77bb;">my-mock-api-call-count</span> 0
+  <span style="color: #7fff7fff7fff;">"Counter so we can watch the mock API being hit."</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">my-mock-fuzzy-match-p</span> <span style="color: #4f54aa;">(</span>query name<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Return non-nil if NAME flex-matches QUERY (chars in order, case-insensitive)."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">let</span> <span style="color: #ba35af;">(</span><span style="color: #1f77bb;">(</span>case-fold-search t<span style="color: #1f77bb;">)</span>
+        <span style="color: #1f77bb;">(</span>re <span style="color: #b65050;">(</span>mapconcat <span style="color: #4250ef;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #008858;">(</span>c<span style="color: #008858;">)</span> <span style="color: #008858;">(</span>regexp-quote <span style="color: #6052cf;">(</span>char-to-string c<span style="color: #6052cf;">)</span><span style="color: #008858;">)</span><span style="color: #4250ef;">)</span>
+                       <span style="color: #4250ef;">(</span>string-to-list query<span style="color: #4250ef;">)</span>
+                       <span style="color: #4250ef;">".*"</span><span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span>string-match-p re name<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">my-mock-produce-api</span> <span style="color: #4f54aa;">(</span>query<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Pretend to fetch produce from a remote API matching QUERY.
+Sleeps for `</span><span style="color: #065fff;">my-mock-api-latency</span><span style="color: #7fff7fff7fff;">' seconds to simulate network round-trip,
+then returns the subset of `</span><span style="color: #065fff;">my-produce</span><span style="color: #7fff7fff7fff;">' whose names fuzzy-match QUERY."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">cl-incf</span> my-mock-api-call-count<span style="color: #4f54aa;">)</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">when</span> <span style="color: #ba35af;">(</span>&gt; my-mock-api-latency 0<span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span>sleep-for my-mock-api-latency<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #4f54aa;">(</span>cl-remove-if-not
+   <span style="color: #ba35af;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #1f77bb;">(</span>cand<span style="color: #1f77bb;">)</span> <span style="color: #1f77bb;">(</span>my-mock-fuzzy-match-p query cand<span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span>
+   my-produce<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+A real client would issue an HTTP request, parse JSON, and propertize the response.  Ours is a fuzzy regex match over the corpus, gated by <code>sleep-for</code> so latency is observable.  The call counter lets us watch the API being hit (or not) as we type.
+</p>
+</div>
+</div>
+<div id="outline-container-async-single" class="outline-3">
+<h3 id="async-single"><span class="section-number-3">12.2.</span> A single async source</h3>
+<div class="outline-text-3" id="text-async-single">
+<p>
+The completion function takes a query and returns a list of propertized candidates, the same text properties as the synchronous version (<code>category</code>, <code>type</code>, <code>color</code>, <code>season</code>, <code>price</code> all carried directly on each candidate).  Only the source has changed.  Because <code>my-produce</code> is <i>already</i> a list of propertized strings, the completion function reduces to a category filter on whatever the API returns.  We close over <code>cat</code> so each completion category gets its own completion function:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">my-async-produce-candidates</span> <span style="color: #4f54aa;">(</span>cat<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Return a completion function that yields CAT-category produce matching QUERY."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #ba35af;">(</span>query<span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span>cl-remove-if-not
+     <span style="color: #1f77bb;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #b65050;">(</span>cand<span style="color: #b65050;">)</span> <span style="color: #b65050;">(</span>eq <span style="color: #4250ef;">(</span>get-text-property 0 'category cand<span style="color: #4250ef;">)</span> cat<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+     <span style="color: #1f77bb;">(</span>my-mock-produce-api query<span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+The Consult source uses <code>:async</code> rather than <code>:items</code>, wrapping the completion function with <code>consult--dynamic-collection</code>:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">defvar</span> <span style="color: #1f77bb;">my-consult-history-fruit-async</span> nil<span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defvar</span> <span style="color: #1f77bb;">my-consult-source-fruit-async</span>
+  `<span style="color: #4f54aa;">(</span><span style="color: #ba35af;">:name</span>     <span style="color: #4250ef;">"Fruits (async)"</span>
+    <span style="color: #ba35af;">:narrow</span>   ?f
+    <span style="color: #ba35af;">:category</span> fruit
+    <span style="color: #ba35af;">:async</span>    ,<span style="color: #ba35af;">(</span>consult--dynamic-collection
+                <span style="color: #1f77bb;">(</span>my-async-produce-candidates 'fruit<span style="color: #1f77bb;">)</span>
+                <span style="color: #ba35af;">:min-input</span> 1<span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">:history</span>  my-consult-history-fruit-async<span style="color: #4f54aa;">)</span>
+  <span style="color: #7fff7fff7fff;">"Async Consult source for fruits."</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span><span style="color: #6052cf;">defun</span> <span style="color: #cf25aa;">my-async-produce-picker</span> <span style="color: #4f54aa;">()</span>
+  <span style="color: #7fff7fff7fff;">"Pick a fruit using an async Consult source."</span>
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">interactive</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #4f54aa;">(</span>consult--multi <span style="color: #ba35af;">(</span>list my-consult-source-fruit-async<span style="color: #ba35af;">)</span>
+                  <span style="color: #ba35af;">:prompt</span> <span style="color: #4250ef;">"Fruit: "</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+Run it:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>my-async-produce-picker<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+The prompt opens empty; <code>:min-input 1</code> keeps Consult from firing until you type at least one character.  Type <code>b</code> and you will see a moment of latency, and then five fruits whose names contain <code>b</code> (the four berries and <code>banana</code>).  Type <code>e</code> more (<code>be</code>), and you will see another fetch, the four berries appear because each one has a <code>b</code> followed by an <code>e</code> somewhere in its name, while <code>banana</code> has no <code>e</code> and drops out.  
+</p>
+
+<p>
+Empty the prompt and type rapidly: <code>papaya</code>, holding no key for long.  Consult's debouncer drops intermediate queries, and in a resource-sparing manner, only the queries you <i>paused on</i> reach the API.  When a slow query is mid-flight and your input changes, <code>while-no-input</code> aborts the in-flight computation and restarts on the new input, so stale results never make it to the candidate list.  The completion function we wrote is plain synchronous Lisp; all the cancellation, debouncing, and refresh logic are <code>consult--dynamic-collection</code>'s problem, not ours.
+</p>
+
+<p>
+A small architectural symmetry worth flagging.  For Consult's "async command" family of commands (<code>consult-grep</code>, <code>consult-ripgrep</code>, <code>consult-find</code>, and friends) input is additionally <i>split</i> between a backend portion and a local-filter portion via <code>consult-async-split-style</code>.  Setting it to <code>'comma</code> aligns the split character with our <code>orderless-component-separator</code>, so the same <code>,</code> delimits "send this to the server" and "filter the result locally with Orderless."  <code>consult--dynamic-collection</code> (the lighter wrapper we used here) skips the split and forwards the whole input to the completion function, but the harmonisation is right there for prompts that want both.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-substrate" class="outline-2">
+<h2 id="substrate"><span class="section-number-2">13.</span> The Payoff: Candidates as Shared Currency&#xa0;&#xa0;&#xa0;<span class="tag"><span class="substrate">substrate</span></span></h2>
+<div class="outline-text-2" id="text-substrate">
+<p>
+Step back and count what each package contributed:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Package</th>
+<th scope="col" class="org-left">What it gave us</th>
+<th scope="col" class="org-left">Lines we wrote</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">Vertico</td>
+<td class="org-left">Display control of candidates</td>
+<td class="org-left">1</td>
+</tr>
+
+<tr>
+<td class="org-left">Orderless</td>
+<td class="org-left">Multi-component matching, flex, negation, annotation filter dispatch</td>
+<td class="org-left">~3</td>
+</tr>
+
+<tr>
+<td class="org-left">Marginalia</td>
+<td class="org-left">Four right-aligned metadata columns + annotation-aware matching</td>
+<td class="org-left">~12</td>
+</tr>
+
+<tr>
+<td class="org-left">Consult</td>
+<td class="org-left">Two sources, unified prompt, per-source narrow keys</td>
+<td class="org-left">~20</td>
+</tr>
+
+<tr>
+<td class="org-left">Embark</td>
+<td class="org-left">Per-category action keymaps + transformer for citrus refinement + tabular export</td>
+<td class="org-left">~50</td>
+</tr>
+
+<tr>
+<td class="org-left">Prescient</td>
+<td class="org-left">Frecency sort that promotes recently/frequently picked candidates</td>
+<td class="org-left">2</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Roughly 90 lines of VOMPECCC-facing <code>emacs-lisp</code>, and we have a categorised, narrowable, annotated, annotation-matchable, action-bindable, transformer-refined, exportable, frecency-sorted produce picker (that's a mouthful!).  There is no UI code anywhere in it!  Every line fell into one of two buckets: <i>configuring a VOMPECCC package</i> (<code>add-to-list</code>, <code>setq</code>, <code>defvar-keymap</code>) or <i>declaring our data</i> (the propertized corpus, the annotator, the action bodies, the transformer).
+</p>
+
+<p>
+The <i>how</i> of the composition, the question <a href="https://www.chiply.dev/post-vompeccc">Post 2</a> gestured at and <a href="https://www.chiply.dev/post-vompeccc-spot">Post 3</a> answered for a larger application, is a single convention repeated across the six packages.  Each candidate is its name as a string, with its full record's fields stamped on as text properties:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>propertize <span style="color: #4250ef;">"apple"</span>
+            'category 'fruit       <span style="color: #a65f6a;">; </span><span style="color: #7fff7fff7fff;">our internal routing key (filter, exporter)
+</span>            'type     'pome        <span style="color: #a65f6a;">; </span><span style="color: #7fff7fff7fff;">read by our Embark transformer
+</span>            'color    <span style="color: #4250ef;">"</span><span style="color: #ffffff; background-color: #ff0000;">red</span><span style="color: #4250ef;">"</span>        <span style="color: #a65f6a;">; </span><span style="color: #7fff7fff7fff;">annotation column
+</span>            'season   <span style="color: #4250ef;">"fall"</span>       <span style="color: #a65f6a;">; </span><span style="color: #7fff7fff7fff;">annotation column
+</span>            'price    1.29<span style="color: #008858;">)</span>        <span style="color: #a65f6a;">; </span><span style="color: #7fff7fff7fff;">annotation column</span>
+</pre>
+</div>
+
+<p>
+That is the entire integration surface.  The exporter and our filter helper read the candidate's <code>category</code> property directly; the annotator reads <code>type</code>, <code>color</code>, <code>season</code>, <code>price</code>; the Embark transformer reads <code>type</code>.  Vertico, Orderless, and Prescient do their work on the string itself.  Marginalia and Embark dispatch off the prompt's completion-metadata category, which Consult populates from each source's <code>:category</code> key (in turn set to match the data's <code>category</code> property by hand &#x2014; the candidate-as-currency convention paying its dues by keeping our routing key and Consult's source key in lockstep).  When Embark wants to dispatch <i>below</i> the granularity of <code>category</code>, e.g.\ with citrus-only juicing inside the broader <code>fruit</code> category, our transformer reads <code>type</code> off the candidate and refines accordingly.  These six packages communicate interoperably through Emacs's completion substrate, with one shared currency: the propertized candidate.
+</p>
+
+<p>
+A note on shape.  We carry the produce fields as <i>individual</i> text properties because the records are shallow and the property bag stays small.  Codebases like <a href="https://www.chiply.dev/post-vompeccc-spot"><code>spot</code></a>, where each candidate is a Spotify track or playlist with dozens of nested fields, take a different approach and attach the entire record under a single <code>multi-data</code> property and let consumers reach into the plist for deep fields.  Both shapes meet the substrate at the same hook (a propertized candidate whose properties happen to encode a typed record) and the choice between them is purely local to the corpus.
+</p>
+
+<p>
+Replace <code>my-produce</code> with GitHub issues, S3 buckets, Slack channels, ten thousand Org headings, a music library, or your ticketing system.  The integration surface is unchanged.  The corpus reshapes; the annotator reads different fields; the Consult sources partition differently; the Embark keymaps and transformer do different things.  Critically, none of the <i>framework</i> code moves.  This is the architecture behind <a href="https://www.chiply.dev/post-vompeccc-spot"><code>spot</code></a>, <code>consult-gh</code>, <code>consult-notes</code>, <code>consult-omni</code>, and the growing ecosystem of ICR-driven packages that <a href="https://www.chiply.dev/post-vompeccc#subset-property">can be assembled from the same substrate</a> without rebuilding any of its layers.
+</p>
+</div>
+</div>
+<div id="outline-container-further" class="outline-2">
+<h2 id="further"><span class="section-number-2">14.</span> What We Didn't Cover&#xa0;&#xa0;&#xa0;<span class="tag"><span class="further">further</span></span></h2>
+<div class="outline-text-2" id="text-further">
+<p>
+A handful of VOMPECCC features are worth pointing at, because you <i>will</i> want them eventually and they are all continuations of the same substrate pattern you just saw:
+</p>
+
+<ul class="org-ul">
+<li><b>Consult preview.</b>  A source's <code>:state</code> key accepts a function that fires on candidate navigation, not just selection.  <code>consult-line</code> uses it to scroll the current buffer to the highlighted line; <code>consult-theme</code> applies the theme as you scroll.  For a produce picker, <code>:state</code> could pop a "tasting notes" buffer that updates as you move through the list.</li>
+<li><b>More Embark transformers.</b>  Phase 6 used a transformer to refine <code>fruit</code> → <code>fruit-citrus</code> based on <code>type</code>.  Transformers can refine on <i>any</i> predicate over the candidate's properties &#x2014; e.g., turn every produce item into <code>produce-expensive</code> if <code>price &gt; 3.00</code>, so you can layer arbitrary fine-grained dispatch on top of the coarse <code>category</code> without inventing new completion categories.  There is a huge amount of power there, especially when you understand that Embark's utility expands greatly when you are willing to start typing entities in Emacs, whether they are in the minibuffer or regular buffers.</li>
+<li><b><code>prescient-persist-mode</code>.</b>  Phase 7 enabled <code>vertico-prescient-mode</code> without persistence to keep the demo bounded; in a real configuration, <code>(prescient-persist-mode 1)</code> writes the frecency table to disk so your most-picked candidates stay at the top across Emacs restarts.</li>
+<li><b>Corfu and Cape.</b>  In-buffer completion, out of scope for a picker.  If you have a programming-language buffer open and you want to complete symbols with the same matching style and annotation columns, Corfu and Cape are how.</li>
+</ul>
+
+<p>
+Each of these is an incremental add on the same foundational Emacs completion substrate.
+</p>
+</div>
+</div>
+<div id="outline-container-tldr" class="outline-2">
+<h2 id="tldr"><span class="section-number-2">15.</span> TLDR&#xa0;&#xa0;&#xa0;<span class="tag"><span class="tldr">tldr</span></span></h2>
+<div class="outline-text-2" id="text-tldr">
+<p>
+This post built <a href="https://www.chiply.dev/#setup">a 30-item produce picker in Emacs</a> by layering six VOMPECCC packages one at a time on top of <a href="https://www.chiply.dev/#baseline">stock <code>completing-read</code></a>.  <a href="https://www.chiply.dev/#vertico">Vertico</a> rendered the candidate list vertically with a one-line mode activation; <a href="https://www.chiply.dev/#orderless">Orderless</a> added multi-component matching via the <code>completion-styles</code> hook plus four custom style dispatchers (<code>~</code> flex, backtick initialism, <code>!</code> negation, <code>@</code> annotation with a <code>@~</code> flex variant), each accepting its trigger character at either prefix or suffix position; <a href="https://www.chiply.dev/#marginalia">Marginalia</a> added four metadata columns per candidate (type, color, season, price) by reading text properties attached to each candidate string with <code>propertize</code>, and along the way made the annotation text <i>itself</i> searchable through Orderless's <code>@</code> dispatcher &#x2014; including the type column, so <code>@berry</code> and <code>@citrus</code> become valid one-component filters; <a href="https://www.chiply.dev/#consult">Consult</a>'s <code>consult--multi</code> unified the corpus into two categorised sources (fruit, vegetable) under one prompt with per-source narrow keys and per-source <code>:history</code> variables, with each source's <code>:category</code> <i>matching the value the data declares</i>, and <a href="https://www.chiply.dev/#consult-history"><code>consult-history</code> bound to <code>C-r</code></a> turning those scoped histories into a recall surface for both prior selections and (via <code>M-RET</code> or a <code>minibuffer-exit-hook</code>) prior Orderless queries; <a href="https://www.chiply.dev/#embark">Embark</a> attached contextual actions via per-category keymaps (one for fruits, one for vegetables, one specialized for citrus) plus an Embark <i>transformer</i> registered on <code>multi-category</code> that does both jobs in a single pass &#x2014; because Embark fires the prompt-category transformer exactly once, the <code>multi-category</code> transformer is the one place to put both source-category extraction (delegating to the built-in helper) and our citrus refinement (reading <code>type</code> off the candidate and refining <code>fruit</code> to <code>fruit-citrus</code>) &#x2014; and an <code>embark-export</code> path that materialises candidates into a sortable <code>tabulated-list-mode</code> buffer; <a href="https://www.chiply.dev/#prescient">Prescient</a> then hooked Vertico's sort slot to surface recently and frequently picked candidates first, with the rank visibly shifting after a single selection; finally <a href="https://www.chiply.dev/#async">an async variant</a> swapped <code>:items</code> for <code>consult--dynamic-collection</code> over a faithfully-mocked produce API, demonstrating debounced/cancellable remote queries and discussing when the <code>spot</code>-style cache+mutex pattern is load-bearing (multiple sources sharing one endpoint) versus defensive ceremony (single thread, single source).  The entire integration surface across the six packages was <a href="https://www.chiply.dev/#substrate">one propertized candidate carrying its fields as text properties &#x2014; <code>category</code> as our internal routing key, kept aligned with each Consult source's <code>:category</code> so the framework's own <code>multi-category</code> channel matches; <code>type</code> read by our Embark transformer; the rest for annotation columns</a> &#x2014; no package calls another's API, none imports another's internals, and swapping <code>my-produce</code> for any other typed corpus would leave every line of the framework configuration unchanged.
+</p>
+</div>
+</div>

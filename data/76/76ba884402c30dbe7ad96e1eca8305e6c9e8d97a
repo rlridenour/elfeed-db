@@ -1,0 +1,1503 @@
+
+
+<div id="outline-container-introduction" class="outline-2">
+<h2 id="introduction"><span class="section-number-2">1.</span> Introduction</h2>
+<div class="outline-text-2" id="text-introduction">
+<p>
+Building a personal blog might seem like a solved problem in 2026, but I wanted something different. Not just another static site generator output, but an interactive reading experience that reflects how I think about and organize technical content. This post documents the design decisions that shaped chiply.dev, from the choice of frameworks to security considerations.
+</p>
+
+<p>
+What started as a simple blog evolved into a platform featuring 3D knowledge graphs, interactive charts, recursive link previews, and a sophisticated content management system built on Emacs org-mode. Along the way, I made dozens of architectural decisions, each with trade-offs worth examining.
+</p>
+</div>
+</div>
+<div id="outline-container-framework-selection" class="outline-2">
+<h2 id="framework-selection"><span class="section-number-2">2.</span> Framework Selection</h2>
+<div class="outline-text-2" id="text-framework-selection">
+</div>
+<div id="outline-container-why-sveltekit-" class="outline-3">
+<h3 id="why-sveltekit-"><span class="section-number-3">2.1.</span> Why SvelteKit?</h3>
+<div class="outline-text-3" id="text-why-sveltekit-">
+<p>
+Starting a technical blog from scratch in 2026, I needed a framework that could support far more than static content. The vision included 3D visualizations, interactive charts, server-side API endpoints for GitHub integration and search, and a reading experience that felt more like an application than a document. Static site generators like Hugo excelled at content but couldn't support the interactivity I wanted. React-based solutions like Next.js carried virtual DOM overhead that seemed wasteful for a content-heavy site. Astro was compelling for its island architecture, but I needed deeper component interactivity than islands easily provide.
+</p>
+
+<p>
+The task was to find a framework that compiled to minimal client-side JavaScript, provided explicit and predictable reactivity, and colocated frontend and backend code without the complexity of a separate API layer.
+</p>
+
+<p>
+After evaluating Next.js, Astro, and Hugo against these requirements, I chose SvelteKit 2 with Svelte 5. The result is a framework that eliminates virtual DOM overhead entirely, provides explicit reactivity through runes, and lets me write API endpoints alongside the components that consume them — all while shipping less JavaScript to the client than any React-based alternative.
+</p>
+</div>
+<div id="outline-container-svelte-5-runes" class="outline-4">
+<h4 id="svelte-5-runes"><span class="section-number-4">2.1.1.</span> Svelte 5 Runes</h4>
+<div class="outline-text-4" id="text-svelte-5-runes">
+<p>
+Svelte 5 introduced "runes" - a new reactivity system that makes state management explicit and predictable:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-javascript">// Reactive state declaration
+let count = $state(0);
+
+// Derived values (computed properties)
+let doubled = $derived(count * 2);
+
+// Component props with destructuring
+let { title, author } = $props();
+</pre>
+</div>
+
+<p>
+This approach eliminates the "magic" of Svelte 4's implicit reactivity while remaining concise. Unlike React's <code>useState</code> hooks, runes don't require understanding closures and stale closure bugs.
+</p>
+</div>
+</div>
+<div id="outline-container-compiled-output" class="outline-4">
+<h4 id="compiled-output"><span class="section-number-4">2.1.2.</span> Compiled Output</h4>
+<div class="outline-text-4" id="text-compiled-output">
+<p>
+Svelte compiles components to vanilla JavaScript at build time, eliminating the runtime overhead of virtual DOM diffing. For a content-heavy blog with interactive visualizations, this results in:
+</p>
+
+<ul class="org-ul">
+<li>Smaller bundle sizes (no framework runtime shipped to clients)</li>
+<li>Faster initial page loads</li>
+<li>Better performance on mobile devices</li>
+</ul>
+</div>
+</div>
+<div id="outline-container-full-stack-capabilities" class="outline-4">
+<h4 id="full-stack-capabilities"><span class="section-number-4">2.1.3.</span> Full-Stack Capabilities</h4>
+<div class="outline-text-4" id="text-full-stack-capabilities">
+<p>
+SvelteKit provides file-based routing with integrated API endpoints:
+</p>
+
+<pre class="example" id="org09064fd">
+src/routes/
+├── +page.svelte          # Home page
+├── +layout.svelte        # Root layout
+├── [post]/               # Dynamic blog routes
+│   ├── +page.svelte      # Post layout
+│   └── +page.server.ts   # Server-side data loading
+└── api/
+    ├── commits/          # GitHub API proxy
+    ├── subscribe/        # Newsletter endpoint
+    └── preview-proxy/    # Link preview service
+</pre>
+
+<p>
+This colocation of frontend and backend code simplifies development and deployment.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-build-tooling--vite" class="outline-3">
+<h3 id="build-tooling--vite"><span class="section-number-3">2.2.</span> Build Tooling: Vite</h3>
+<div class="outline-text-3" id="text-build-tooling--vite">
+<p>
+With a project featuring heavy interactive components and frequent iteration, slow build tools would have been a serious drag on development velocity. Traditional bundlers like Webpack require full rebuilds on changes, and the lag compounds when you're tweaking 3D graph parameters or CSS transitions and need instant visual feedback.
+</p>
+
+<p>
+I needed a build tool that provided near-instant feedback during development while still producing optimized production bundles with proper code splitting. Vite 7 powers the development experience with:
+</p>
+
+<ul class="org-ul">
+<li>Hot Module Replacement (HMR) that updates in milliseconds</li>
+<li>Native ES modules during development (no bundling required)</li>
+<li>Optimized production builds with code splitting</li>
+<li>Built-in TypeScript support</li>
+</ul>
+
+<p>
+The result is a development server that starts instantly and updates faster than I can switch windows.
+</p>
+</div>
+</div>
+<div id="outline-container-deployment--vercel" class="outline-3">
+<h3 id="deployment--vercel"><span class="section-number-3">2.3.</span> Deployment: Vercel</h3>
+<div class="outline-text-3" id="text-deployment--vercel">
+<p>
+The blog needed a hosting platform that could handle both static prerendered pages and dynamic API endpoints (GitHub commit fetching, newsletter subscriptions, link preview proxying) without managing separate infrastructure. Self-hosting would mean configuring a server, managing SSL certificates, and dealing with scaling — all distractions from writing content.
+</p>
+
+<p>
+The task was to find a platform with native SvelteKit support, global edge distribution for API routes, and zero-config deployments from Git pushes. I chose Vercel because:
+</p>
+
+<ol class="org-ol">
+<li><b>Native SvelteKit support</b>: The <code>@sveltejs/adapter-vercel</code> handles all configuration</li>
+<li><b>Edge functions</b>: API routes run close to users globally</li>
+<li><b>Automatic previews</b>: Every PR gets a preview deployment</li>
+<li><b>Analytics integration</b>: Built-in performance monitoring</li>
+</ol>
+
+<p>
+The <code>vercel.json</code> configuration enables aggressive caching:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-json">{
+  "headers": [
+    {
+      "source": "/fonts/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    }
+  ]
+}
+</pre>
+</div>
+</div>
+</div>
+</div>
+<div id="outline-container-content-management--org-mode-to-html" class="outline-2">
+<h2 id="content-management--org-mode-to-html"><span class="section-number-2">3.</span> Content Management: Org-Mode to HTML</h2>
+<div class="outline-text-2" id="text-content-management--org-mode-to-html">
+</div>
+<div id="outline-container-why-org-mode-" class="outline-3">
+<h3 id="why-org-mode-"><span class="section-number-3">3.1.</span> Why Org-Mode?</h3>
+<div class="outline-text-3" id="text-why-org-mode-">
+<p>
+Writing technical blog posts in Markdown quickly exposed its limitations. Code examples couldn't be executed or verified within the document, so they'd drift out of sync with the prose. Markdown's flat heading structure made reorganizing long posts cumbersome. And for literate programming posts — where the code <i>is</i> the content — Markdown had no concept of code tangling or noweb references.
+</p>
+
+<p>
+I needed an authoring system that could execute code blocks inline, tangle source files from the document, support deep hierarchical organization, and export clean HTML. Rather than using Markdown or a CMS, I write all content in Emacs org-mode. The result is that every code example in a post can be verified at authoring time, documents restructure with a few keystrokes, and the same org file can produce both a blog post and a working program.
+</p>
+</div>
+<div id="outline-container-literate-programming" class="outline-4">
+<h4 id="literate-programming"><span class="section-number-4">3.1.1.</span> Literate Programming</h4>
+<div class="outline-text-4" id="text-literate-programming">
+<p>
+Org-mode excels at mixing prose with executable code. Code blocks can be evaluated, and their results embedded in the document:
+</p>
+
+<pre class="example" id="orgc1a2a9c">
+#+BEGIN_SRC python :results output
+import pandas as pd
+df = pd.read_csv("data.csv")
+print(df.describe())
+#+END_SRC
+</pre>
+
+<p>
+For a technical blog, this means code examples are always tested and accurate.
+</p>
+</div>
+</div>
+<div id="outline-container-hierarchical-organization" class="outline-4">
+<h4 id="hierarchical-organization"><span class="section-number-4">3.1.2.</span> Hierarchical Organization</h4>
+<div class="outline-text-4" id="text-hierarchical-organization">
+<p>
+Org-mode's outline structure maps naturally to blog post sections. I can collapse, rearrange, and navigate large documents efficiently. The heading hierarchy (<code>*</code>, <code>**</code>, <code>***</code>, etc.) exports cleanly to HTML with proper semantic structure.
+</p>
+</div>
+</div>
+<div id="outline-container-export-flexibility" class="outline-4">
+<h4 id="export-flexibility"><span class="section-number-4">3.1.3.</span> Export Flexibility</h4>
+<div class="outline-text-4" id="text-export-flexibility">
+<p>
+Org-mode's export system (<code>ox</code>) produces clean HTML with customizable options:
+</p>
+
+<pre class="example" id="orgcab7fb1">
+#+OPTIONS: toc:t num:t H:6 html-postamble:nil
+#+PROPERTY: header-args :eval never-export
+</pre>
+
+<p>
+These options control table of contents generation, section numbering, heading depth, and code block behavior.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-the-compilation-pipeline" class="outline-3">
+<h3 id="the-compilation-pipeline"><span class="section-number-3">3.2.</span> The Compilation Pipeline</h3>
+<div class="outline-text-3" id="text-the-compilation-pipeline">
+<p>
+With content authored in org-mode but served by a SvelteKit application, I needed a bridge between the two worlds. Org-mode's HTML export produces standalone documents, but SvelteKit needs to extract metadata (title, author, date, description) for SEO and navigation, and the content needs to integrate with the blog's component system for features like table of contents and tag extraction.
+</p>
+
+<p>
+The task was to build a pipeline that preserves org-mode's authoring power while producing content that SvelteKit can load, parse, and enhance with interactive features. The org-to-HTML pipeline works as follows:
+</p>
+
+<ol class="org-ol">
+<li><b>Authoring</b>: Write content in <code>org/*.org</code> files</li>
+<li><b>Export</b>: Emacs exports to HTML via <code>C-c C-e h h</code></li>
+<li><b>Storage</b>: HTML files live in <code>src/routes/[post]/</code></li>
+<li><b>Loading</b>: SvelteKit loads HTML server-side, extracts metadata</li>
+<li><b>Rendering</b>: Client-side components parse and enhance the HTML</li>
+</ol>
+</div>
+<div id="outline-container-metadata-extraction" class="outline-4">
+<h4 id="metadata-extraction"><span class="section-number-4">3.2.1.</span> Metadata Extraction</h4>
+<div class="outline-text-4" id="text-metadata-extraction">
+<p>
+The server-side loader (<code>+page.server.ts</code>) extracts metadata from HTML:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-typescript">// Extract title from &lt;title&gt; tag
+const titleMatch = html.match(/&lt;title&gt;(.*?)&lt;\/title&gt;/);
+
+// Extract author from meta tag
+const authorMatch = html.match(/&lt;meta name="author" content="(.*?)"/);
+
+// Extract date from HTML comment
+const dateMatch = html.match(/&lt;!-- (\d{4}-\d{2}-\d{2})/);
+
+// Extract first paragraph as description
+const descMatch = html.match(/&lt;p[^&gt;]*&gt;([^&lt;]{50,160})/);
+</pre>
+</div>
+
+<p>
+This approach keeps all content in org-mode while enabling rich SEO metadata.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-full-text-search-indexing" class="outline-3">
+<h3 id="full-text-search-indexing"><span class="section-number-3">3.3.</span> Full-Text Search Indexing</h3>
+<div class="outline-text-3" id="text-full-text-search-indexing">
+<p>
+With blog posts growing in length and number, readers needed a way to find specific content across all posts. But Algolia's record size limits (10KB per record) meant I couldn't simply index entire posts as single documents. Additionally, search results that link to an entire post aren't particularly helpful when the reader wants a specific section.
+</p>
+
+<p>
+The solution was to chunk content by heading, creating one searchable record per section. This way, search results link directly to the relevant section with a highlight animation. For Algolia search integration, I created Python scripts that chunk content by heading:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"># extract_html.py (simplified)
+def extract_sections(html_content):
+    soup = BeautifulSoup(html_content, 'html.parser')
+    sections = []
+
+    for heading in soup.find_all(['h2', 'h3', 'h4', 'h5', 'h6']):
+        section_id = heading.get('id', '')
+        section_title = heading.get_text()
+        content = get_section_content(heading)
+
+        sections.append({
+            'anchor': section_id,
+            'sectionTitle': section_title,
+            'content': content[:5000]  # Max 5KB per record
+        })
+
+    return sections
+</pre>
+</div>
+
+<p>
+Each heading becomes a searchable record, enabling jump-to-section from search results.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-styling-architecture" class="outline-2">
+<h2 id="styling-architecture"><span class="section-number-2">4.</span> Styling Architecture</h2>
+<div class="outline-text-2" id="text-styling-architecture">
+</div>
+<div id="outline-container-design-tokens-with-open-props" class="outline-3">
+<h3 id="design-tokens-with-open-props"><span class="section-number-3">4.1.</span> Design Tokens with Open Props</h3>
+<div class="outline-text-3" id="text-design-tokens-with-open-props">
+<p>
+A content-heavy blog with interactive visualizations needed consistent spacing, colors, and typography without bloating the CSS bundle. The primary concern was keeping the styling layer lightweight — every kilobyte of CSS is render-blocking, and a blog should load fast on any connection.
+</p>
+
+<p>
+The task was to find a system that provides design consistency (spacing scales, color palettes, easing curves) without the overhead of utility-class frameworks or the tooling complexity of preprocessors. Rather than Tailwind CSS, I chose Open Props — a CSS custom properties library providing design tokens at just ~14KB. The result is semantic variable names like <code>--text-muted</code> instead of opaque utilities like <code>text-gray-400</code>, direct CSS control without fighting framework abstractions, and a bundle that's a fraction of even Tailwind's JIT output:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-css">@import "open-props/style";
+
+/* Semantic variable mapping */
+:root {
+  --bg-primary: #fffefc;          /* Warm cream */
+  --text-primary: var(--gray-8);
+  --link-color: var(--indigo-7);
+  --size-spacing: var(--size-4);  /* Consistent spacing */
+}
+</pre>
+</div>
+</div>
+<div id="outline-container-why-not-tailwind-" class="outline-4">
+<h4 id="why-not-tailwind-"><span class="section-number-4">4.1.1.</span> Why Not Tailwind?</h4>
+<div class="outline-text-4" id="text-why-not-tailwind-">
+<p>
+Tailwind is excellent for rapid prototyping, but I had specific reasons to avoid it:
+</p>
+
+<ol class="org-ol">
+<li><b>Readability</b>: Long class lists obscure HTML structure</li>
+<li><b>Semantic naming</b>: I prefer <code>--text-muted</code> over <code>text-gray-400</code></li>
+<li><b>Bundle size</b>: Open Props is lighter (~14KB vs Tailwind's JIT)</li>
+<li><b>Customization</b>: Direct CSS control without fighting abstractions</li>
+</ol>
+</div>
+</div>
+</div>
+<div id="outline-container-theme-system" class="outline-3">
+<h3 id="theme-system"><span class="section-number-3">4.2.</span> Theme System</h3>
+<div class="outline-text-3" id="text-theme-system">
+<p>
+Dark mode is table stakes for a modern developer-focused blog. Readers coding late at night expect a site to respect their OS preference, and developers in particular notice when a blog blinds them with a white page at 2 AM. Beyond just supporting dark mode, the system needed to handle the notoriously tricky "flash of wrong theme" problem — where server-rendered HTML briefly shows the wrong theme before JavaScript hydrates.
+</p>
+
+<p>
+The task was to implement light, dark, and system (OS-following) modes with zero visual flash on page load, persisted user preferences, and clean CSS that doesn't require duplicating every style rule. The blog supports three theme modes: light, dark, and system (follows OS preference).
+</p>
+</div>
+<div id="outline-container-implementation-strategy" class="outline-4">
+<h4 id="implementation-strategy"><span class="section-number-4">4.2.1.</span> Implementation Strategy</h4>
+<div class="outline-text-4" id="text-implementation-strategy">
+<div class="org-src-container">
+<pre class="src src-css">/* System preference (default) */
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) {
+    --bg-primary: var(--gray-9);
+    --text-primary: var(--gray-1);
+  }
+}
+
+/* Manual override classes */
+:root.theme-dark {
+  --bg-primary: var(--gray-9);
+  --text-primary: var(--gray-1);
+}
+
+:root.theme-light {
+  --bg-primary: #fffefc;
+  --text-primary: var(--gray-8);
+}
+</pre>
+</div>
+
+<p>
+The CSS cascade ensures manual selection overrides system preference.
+</p>
+</div>
+</div>
+<div id="outline-container-flash-prevention" class="outline-4">
+<h4 id="flash-prevention"><span class="section-number-4">4.2.2.</span> Flash Prevention</h4>
+<div class="outline-text-4" id="text-flash-prevention">
+<p>
+To prevent a flash of wrong theme on page load, an inline script in <code>app.html</code> runs before rendering:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-html">&lt;script&gt;
+  (function() {
+    const theme = localStorage.getItem('theme');
+    if (theme === 'dark') {
+      document.documentElement.classList.add('theme-dark');
+    } else if (theme === 'light') {
+      document.documentElement.classList.add('theme-light');
+    }
+  })();
+&lt;/script&gt;
+</pre>
+</div>
+</div>
+</div>
+</div>
+<div id="outline-container-typography--terminus-font" class="outline-3">
+<h3 id="typography--terminus-font"><span class="section-number-3">4.3.</span> Typography: Terminus Font</h3>
+<div class="outline-text-3" id="text-typography--terminus-font">
+<p>
+A technical blog's typography sets its entire visual tone. System fonts feel generic, and popular choices like Fira Code or JetBrains Mono appear on every other developer blog. I wanted a font that reinforced the terminal-inspired aesthetic while being genuinely readable for long technical prose — not just code blocks.
+</p>
+
+<p>
+I chose the Terminus monospace font for its:
+</p>
+
+<ul class="org-ul">
+<li><b>Readability</b>: Designed for long coding sessions</li>
+<li><b>Character distinction</b>: Clear differentiation between similar characters (0/O, 1/l/I)</li>
+<li><b>Aesthetic</b>: Technical, terminal-inspired appearance matching the blog's theme</li>
+</ul>
+
+<p>
+Self-hosting with preloading ensures fast font delivery:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-html">&lt;link rel="preload" href="/fonts/TerminusTTF-4.49.3.woff2"
+      as="font" type="font/woff2" crossorigin&gt;
+</pre>
+</div>
+</div>
+</div>
+</div>
+<div id="outline-container-interactive-features" class="outline-2">
+<h2 id="interactive-features"><span class="section-number-2">5.</span> Interactive Features</h2>
+<div class="outline-text-2" id="text-interactive-features">
+</div>
+<div id="outline-container-3d-knowledge-graph--dag3d-" class="outline-3">
+<h3 id="3d-knowledge-graph--dag3d-"><span class="section-number-3">5.1.</span> 3D Knowledge Graph (DAG3D)</h3>
+<div class="outline-text-3" id="text-3d-knowledge-graph--dag3d-">
+<p>
+Traditional blog navigation — chronological lists, tag clouds, category pages — fails to represent how technical topics actually interconnect. A post about database optimization relates to performance profiling, which connects to observability, which ties back to system design. These relationships are inherently graph-shaped, not list-shaped. Readers browsing a flat list miss connections that could lead them to exactly the content they need.
+</p>
+
+<p>
+The task was threefold: improve content discoverability by surfacing topic relationships, create a visual portfolio piece that demonstrates frontend engineering capability, and provide a homepage that's genuinely interesting rather than a static list of links. The result is an interactive 3D force-directed graph on the homepage showing relationships between blog posts, where nodes represent posts and edges represent shared concepts.
+</p>
+</div>
+<div id="outline-container-technology-stack" class="outline-4">
+<h4 id="technology-stack"><span class="section-number-4">5.1.1.</span> Technology Stack</h4>
+<div class="outline-text-4" id="text-technology-stack">
+<ul class="org-ul">
+<li><b>3d-force-graph</b>: High-level library wrapping Three.js and d3-force-3d</li>
+<li><b>three-spritetext</b>: Renders text labels as 3D sprites</li>
+<li><b>WebGL</b>: Hardware-accelerated rendering</li>
+</ul>
+</div>
+</div>
+<div id="outline-container-performance-optimizations" class="outline-4">
+<h4 id="performance-optimizations"><span class="section-number-4">5.1.2.</span> Performance Optimizations</h4>
+<div class="outline-text-4" id="text-performance-optimizations">
+<div class="org-src-container">
+<pre class="src src-typescript">// Lazy loading with IntersectionObserver
+const observer = new IntersectionObserver(
+  (entries) =&gt; {
+    if (entries[0].isIntersecting) {
+      initializeGraph();
+      observer.disconnect();
+    }
+  },
+  { rootMargin: '100px' }
+);
+
+// Pause animation when tab is hidden
+document.addEventListener('visibilitychange', () =&gt; {
+  if (document.hidden) {
+    graph.pauseAnimation();
+  } else {
+    graph.resumeAnimation();
+  }
+});
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-user-interaction" class="outline-4">
+<h4 id="user-interaction"><span class="section-number-4">5.1.3.</span> User Interaction</h4>
+<div class="outline-text-4" id="text-user-interaction">
+<p>
+The graph supports:
+</p>
+<ul class="org-ul">
+<li><b>Auto-rotation</b>: Continuous slow rotation for visual interest</li>
+<li><b>Drag</b>: Stops rotation, allows free camera movement</li>
+<li><b>Click</b>: Navigates to the clicked post</li>
+<li><b>Reset</b>: Returns to default view with smooth animation</li>
+</ul>
+</div>
+</div>
+</div>
+<div id="outline-container-plotly-chart-integration" class="outline-3">
+<h3 id="plotly-chart-integration"><span class="section-number-3">5.2.</span> Plotly Chart Integration</h3>
+<div class="outline-text-3" id="text-plotly-chart-integration">
+<p>
+Static images of charts in technical blog posts are a missed opportunity. Readers can't zoom into dense scatter plots, rotate 3D visualizations, or hover over data points to see exact values. But embedding interactive charts introduces UX problems — chart drag gestures conflict with page scrolling, and accidentally interacting with a chart while reading is frustrating.
+</p>
+
+<p>
+I needed interactive charts that stay out of the way during normal reading but become fully interactive on demand, with the ability to expand to fullscreen for detailed exploration. Interactive charts are defined in JSON and rendered with Plotly.js:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-json">{
+  "data": [{
+    "type": "scatter3d",
+    "x": [1, 2, 3],
+    "y": [4, 5, 6],
+    "z": [7, 8, 9],
+    "mode": "markers"
+  }],
+  "layout": {
+    "title": "3D Scatter Plot"
+  }
+}
+</pre>
+</div>
+</div>
+<div id="outline-container-lock-unlock-mechanism" class="outline-4">
+<h4 id="lock-unlock-mechanism"><span class="section-number-4">5.2.1.</span> Lock/Unlock Mechanism</h4>
+<div class="outline-text-4" id="text-lock-unlock-mechanism">
+<p>
+Charts start "locked" to prevent accidental interaction while scrolling:
+</p>
+
+<ol class="org-ol">
+<li>Charts render with <code>pointer-events: none</code></li>
+<li>An overlay displays "Click to interact"</li>
+<li>Clicking enables the chart (<code>pointer-events: auto</code>)</li>
+<li>Pressing Escape re-locks the chart</li>
+</ol>
+</div>
+</div>
+<div id="outline-container-modal-expansion" class="outline-4">
+<h4 id="modal-expansion"><span class="section-number-4">5.2.2.</span> Modal Expansion</h4>
+<div class="outline-text-4" id="text-modal-expansion">
+<p>
+Charts can expand to fullscreen modals with:
+</p>
+<ul class="org-ul">
+<li>Full toolbar access</li>
+<li>Animation frame preservation</li>
+<li>Enhanced legend positioning</li>
+<li>95vw × 90vh dimensions</li>
+</ul>
+</div>
+</div>
+</div>
+<div id="outline-container-devpulse--commit-activity-grid" class="outline-3">
+<h3 id="devpulse--commit-activity-grid"><span class="section-number-3">5.3.</span> DevPulse: Commit Activity Grid</h3>
+<div class="outline-text-3" id="text-devpulse--commit-activity-grid">
+<p>
+A portfolio blog should demonstrate that the author is actively building, not just publishing static content. Visitors landing on the homepage should immediately see evidence of consistent coding activity — it builds credibility and shows the site is maintained. GitHub's contribution graph is effective at communicating this at a glance, but it's buried on a profile page most visitors won't find.
+</p>
+
+<p>
+The task was to build a visible indicator of development activity directly on the homepage, with more flexibility than GitHub's single-scale yearly view. Inspired by GitHub's contribution graph, DevPulse shows my commit activity with five different time scales for different perspectives:
+</p>
+</div>
+<div id="outline-container-multi-scale-timeline" class="outline-4">
+<h4 id="multi-scale-timeline"><span class="section-number-4">5.3.1.</span> Multi-Scale Timeline</h4>
+<div class="outline-text-4" id="text-multi-scale-timeline">
+<p>
+Five different time scales provide different perspectives:
+</p>
+<ul class="org-ul">
+<li><b>Days</b>: 7-column grid (weekdays)</li>
+<li><b>Weeks</b>: 52 columns (one year)</li>
+<li><b>Months</b>: 12 columns (J-D)</li>
+<li><b>Quarters</b>: 4 columns (Q1-Q4)</li>
+<li><b>Years</b>: 10 columns (decade view)</li>
+</ul>
+</div>
+</div>
+<div id="outline-container-data-pipeline" class="outline-4">
+<h4 id="data-pipeline"><span class="section-number-4">5.3.2.</span> Data Pipeline</h4>
+<div class="outline-text-4" id="text-data-pipeline">
+<div class="org-src-container">
+<pre class="src src-typescript">// API endpoint fetches from GitHub
+const response = await fetch(
+  `https://api.github.com/repos/${owner}/${repo}/commits`,
+  {
+    headers: {
+      Authorization: `token ${GITHUB_TOKEN}`,
+      Accept: 'application/vnd.github.v3+json'
+    }
+  }
+);
+
+// Transform to activity grid
+const commits = await response.json();
+const activityMap = aggregateByTimePeriod(commits, scale);
+</pre>
+</div>
+</div>
+</div>
+</div>
+<div id="outline-container-recursive-link-previews" class="outline-3">
+<h3 id="recursive-link-previews"><span class="section-number-3">5.4.</span> Recursive Link Previews</h3>
+<div class="outline-text-3" id="text-recursive-link-previews">
+<p>
+Technical blog posts are densely linked — to other posts, documentation, external resources. Every click takes the reader away from their current context, and the mental cost of deciding "is this link worth following?" disrupts reading flow. Readers either ignore links entirely (missing valuable context) or click them and lose their place in the original article.
+</p>
+
+<p>
+The task was to let readers preview linked content without navigating away, maintaining their reading context while still providing access to referenced material. The result is hover-triggered preview popups with support for nested previews up to 10 levels deep — a reader can preview a link, then preview a link within that preview, following a chain of references without ever leaving the page.
+</p>
+</div>
+<div id="outline-container-architecture" class="outline-4">
+<h4 id="architecture"><span class="section-number-4">5.4.1.</span> Architecture</h4>
+<div class="outline-text-4" id="text-architecture">
+<pre class="example" id="orgb2016e5">
+User hovers link → 300ms delay → Fetch preview
+                                      ↓
+                              Internal link? → Clone article content
+                                      ↓
+                              External link? → Fetch via proxy
+                                      ↓
+                              Display in popup with sanitized HTML
+</pre>
+</div>
+</div>
+<div id="outline-container-proxy-server" class="outline-4">
+<h4 id="proxy-server"><span class="section-number-4">5.4.2.</span> Proxy Server</h4>
+<div class="outline-text-4" id="text-proxy-server">
+<p>
+External previews route through <code>/api/preview-proxy</code> which:
+</p>
+
+<ol class="org-ol">
+<li>Fetches the external page</li>
+<li>Sanitizes HTML with DOMPurify</li>
+<li>Rewrites relative URLs to absolute</li>
+<li>Hides modals, cookie banners, chat widgets</li>
+<li>Returns safe, displayable content</li>
+</ol>
+</div>
+</div>
+<div id="outline-container-performance" class="outline-4">
+<h4 id="performance"><span class="section-number-4">5.4.3.</span> Performance</h4>
+<div class="outline-text-4" id="text-performance">
+<ul class="org-ul">
+<li>300ms hover delay prevents accidental triggers</li>
+<li>Grace period keeps popup open when moving between link and popup</li>
+<li>10-second timeout prevents stuck loading states</li>
+<li>Cross-origin iframe sandboxing for security</li>
+</ul>
+</div>
+</div>
+</div>
+<div id="outline-container-full-text-search-with-algolia" class="outline-3">
+<h3 id="full-text-search-with-algolia"><span class="section-number-3">5.5.</span> Full-Text Search with Algolia</h3>
+<div class="outline-text-3" id="text-full-text-search-with-algolia">
+<p>
+As the number of posts grew, the table of contents and knowledge graph became insufficient for finding specific content. A reader who remembers reading about "WebGL performance" but can't recall which post it was in needs instant, typo-tolerant full-text search across all content.
+</p>
+
+<p>
+Building search from scratch (inverted indices, ranking algorithms, typo tolerance) would be a massive undertaking for marginal benefit. The task was to integrate a hosted search service that provides sub-50ms results with section-level granularity, keyboard-driven UX, and minimal client-side code. Search is powered by Algolia with InstantSearch.js:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-typescript">const searchClient = algoliasearch(APP_ID, API_KEY);
+
+instantsearch({
+  indexName: 'posts',
+  searchClient,
+  searchFunction(helper) {
+    if (helper.state.query) {
+      helper.search();
+    }
+  }
+});
+</pre>
+</div>
+</div>
+<div id="outline-container-keyboard-navigation" class="outline-4">
+<h4 id="keyboard-navigation"><span class="section-number-4">5.5.1.</span> Keyboard Navigation</h4>
+<div class="outline-text-4" id="text-keyboard-navigation">
+<ul class="org-ul">
+<li><code>Cmd/Ctrl + K</code>: Open search modal</li>
+<li><code>Escape</code>: Close search</li>
+<li><code>Enter</code>: Navigate to first result</li>
+<li>Arrow keys: Navigate results</li>
+</ul>
+</div>
+</div>
+<div id="outline-container-jump-to-section" class="outline-4">
+<h4 id="jump-to-section"><span class="section-number-4">5.5.2.</span> Jump to Section</h4>
+<div class="outline-text-4" id="text-jump-to-section">
+<p>
+Search results link to specific sections with highlight animation:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-css">.search-highlight-target {
+  animation: search-highlight 2s ease-out;
+}
+
+@keyframes search-highlight {
+  0% { background-color: rgba(138, 106, 170, 0.3); }
+  100% { background-color: transparent; }
+}
+</pre>
+</div>
+</div>
+</div>
+</div>
+</div>
+<div id="outline-container-seo-optimization" class="outline-2">
+<h2 id="seo-optimization"><span class="section-number-2">6.</span> SEO Optimization</h2>
+<div class="outline-text-2" id="text-seo-optimization">
+<p>
+Writing quality technical content is pointless if search engines can't find, understand, or properly display it. A SvelteKit blog with client-side rendering and dynamic content loading presents specific SEO challenges — crawlers may not execute JavaScript, social media link previews need pre-rendered metadata, and search engines need structured data to understand content relationships.
+</p>
+
+<p>
+The task was to ensure every page is fully crawlable with rich metadata, appears correctly when shared on social media, and provides search engines with structured data about authorship, dates, and content type — all while keeping the content authoring workflow in org-mode.
+</p>
+</div>
+<div id="outline-container-meta-tags" class="outline-3">
+<h3 id="meta-tags"><span class="section-number-3">6.1.</span> Meta Tags</h3>
+<div class="outline-text-3" id="text-meta-tags">
+<p>
+Every page includes comprehensive meta tags extracted from the org-mode source during the server-side loading phase:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-html">&lt;!-- Basic --&gt;
+&lt;meta name="description" content="{description}"&gt;
+&lt;link rel="canonical" href="{url}"&gt;
+
+&lt;!-- Open Graph --&gt;
+&lt;meta property="og:title" content="{title}"&gt;
+&lt;meta property="og:description" content="{description}"&gt;
+&lt;meta property="og:type" content="article"&gt;
+&lt;meta property="og:url" content="{url}"&gt;
+&lt;meta property="og:image" content="{image}"&gt;
+
+&lt;!-- Twitter Card --&gt;
+&lt;meta name="twitter:card" content="summary_large_image"&gt;
+&lt;meta name="twitter:title" content="{title}"&gt;
+&lt;meta name="twitter:description" content="{description}"&gt;
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-structured-data--json-ld-" class="outline-3">
+<h3 id="structured-data--json-ld-"><span class="section-number-3">6.2.</span> Structured Data (JSON-LD)</h3>
+<div class="outline-text-3" id="text-structured-data--json-ld-">
+<p>
+Blog posts include schema.org structured data:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "Design Decisions: Building a Modern Technical Blog",
+  "author": {
+    "@type": "Person",
+    "name": "Charlie Holland"
+  },
+  "datePublished": "2026-01-21",
+  "mainEntityOfPage": {
+    "@type": "WebPage",
+    "@id": "https://chiply.dev/post-design-decisions"
+  }
+}
+</pre>
+</div>
+
+<p>
+This helps search engines understand content relationships.
+</p>
+</div>
+</div>
+<div id="outline-container-sitemap-and-rss" class="outline-3">
+<h3 id="sitemap-and-rss"><span class="section-number-3">6.3.</span> Sitemap and RSS</h3>
+<div class="outline-text-3" id="text-sitemap-and-rss">
+<p>
+Both are generated at build time by scanning the <code>src/routes/[post]/</code> directory:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-typescript">// sitemap.xml/+server.ts
+export const GET: RequestHandler = async () =&gt; {
+  const posts = await discoverPosts();
+
+  const sitemap = `&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+    &lt;urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"&gt;
+      ${posts.map(post =&gt; `
+        &lt;url&gt;
+          &lt;loc&gt;https://chiply.dev/${post.slug}&lt;/loc&gt;
+          &lt;lastmod&gt;${post.date}&lt;/lastmod&gt;
+          &lt;priority&gt;0.8&lt;/priority&gt;
+        &lt;/url&gt;
+      `).join('')}
+    &lt;/urlset&gt;`;
+
+  return new Response(sitemap, {
+    headers: { 'Content-Type': 'application/xml' }
+  });
+};
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-prerendering" class="outline-3">
+<h3 id="prerendering"><span class="section-number-3">6.4.</span> Prerendering</h3>
+<div class="outline-text-3" id="text-prerendering">
+<p>
+All pages are prerendered at build time:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-typescript">export const prerender = true;
+
+export const entries: EntryGenerator = async () =&gt; {
+  const posts = await discoverPosts();
+  return posts.map(post =&gt; ({ post: post.slug }));
+};
+</pre>
+</div>
+
+<p>
+This ensures search engines receive fully-rendered HTML.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-analytics-and-tracking" class="outline-2">
+<h2 id="analytics-and-tracking"><span class="section-number-2">7.</span> Analytics and Tracking</h2>
+<div class="outline-text-2" id="text-analytics-and-tracking">
+<p>
+Publishing technical content into the void without any feedback loop felt unsatisfying. I was curious about basic questions: do people actually find and read these posts? Do they finish long articles or drop off midway? Which topics get traction? Standard page view counters answer the first question but tell you nothing about reading behavior.
+</p>
+
+<p>
+The task was to understand traffic patterns and reader engagement out of curiosity, layering lightweight analytics that answer increasingly specific questions — from basic page views to scroll depth and session recordings — without invasive tracking or degrading page performance.
+</p>
+</div>
+<div id="outline-container-vercel-analytics" class="outline-3">
+<h3 id="vercel-analytics"><span class="section-number-3">7.1.</span> Vercel Analytics</h3>
+<div class="outline-text-3" id="text-vercel-analytics">
+<p>
+The first layer is Vercel's built-in analytics, requiring just two lines of code to track page views and Web Vitals:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-typescript">import { inject } from '@vercel/analytics';
+inject();
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-speed-insights" class="outline-3">
+<h3 id="speed-insights"><span class="section-number-3">7.2.</span> Speed Insights</h3>
+<div class="outline-text-3" id="text-speed-insights">
+<p>
+Real User Monitoring (RUM) captures Core Web Vitals:
+</p>
+
+<ul class="org-ul">
+<li><b>LCP</b> (Largest Contentful Paint)</li>
+<li><b>FID</b> (First Input Delay)</li>
+<li><b>CLS</b> (Cumulative Layout Shift)</li>
+</ul>
+</div>
+</div>
+<div id="outline-container-custom-engagement-tracking" class="outline-3">
+<h3 id="custom-engagement-tracking"><span class="section-number-3">7.3.</span> Custom Engagement Tracking</h3>
+<div class="outline-text-3" id="text-custom-engagement-tracking">
+<p>
+Page views alone don't distinguish between a reader who bounced after 3 seconds and one who spent 20 minutes reading every section. Standard analytics tools track navigation but not engagement depth. I wanted to know: do readers who start a 5000-word post actually finish it?
+</p>
+
+<p>
+I built custom engagement tracking to answer these questions about reading behavior:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-typescript">// Track scroll depth milestones
+const milestones = [25, 50, 75, 100];
+
+const handleScroll = debounce(() =&gt; {
+  const scrollPercent = (scrollTop / scrollHeight) * 100;
+
+  milestones.forEach(milestone =&gt; {
+    if (scrollPercent &gt;= milestone &amp;&amp; !reached[milestone]) {
+      reached[milestone] = true;
+      trackEvent('scroll_milestone', { depth: milestone });
+    }
+  });
+}, 100);
+</pre>
+</div>
+
+<p>
+Metrics tracked include:
+</p>
+<ul class="org-ul">
+<li>Scroll depth (25%, 50%, 75%, 100%)</li>
+<li>Time on page (active time, excluding hidden tabs)</li>
+<li>Read completion (&gt;90% scroll depth)</li>
+</ul>
+</div>
+</div>
+<div id="outline-container-microsoft-clarity" class="outline-3">
+<h3 id="microsoft-clarity"><span class="section-number-3">7.4.</span> Microsoft Clarity</h3>
+<div class="outline-text-3" id="text-microsoft-clarity">
+<p>
+Clarity provides heatmaps and session recordings for UX analysis:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-typescript">// Secure initialization with validation
+const clarityId = import.meta.env.VITE_CLARITY_ID;
+if (clarityId &amp;&amp; /^[a-zA-Z0-9]+$/.test(clarityId)) {
+  const script = document.createElement('script');
+  script.src = `https://www.clarity.ms/tag/${clarityId}`;
+  script.async = true;
+  document.head.appendChild(script);
+}
+</pre>
+</div>
+</div>
+</div>
+</div>
+<div id="outline-container-newsletter-integration" class="outline-2">
+<h2 id="newsletter-integration"><span class="section-number-2">8.</span> Newsletter Integration</h2>
+<div class="outline-text-2" id="text-newsletter-integration">
+<p>
+Relying solely on organic search traffic means readers who enjoy a post have no way to know when new content is published. Social media algorithms are unreliable for reach, and RSS — while supported — has a tiny user base outside of developer circles. A newsletter provides a direct, algorithm-free channel to interested readers.
+</p>
+
+<p>
+The task was to add subscription capability without the complexity of running a mail server, managing deliverability, or building subscriber management UI. The solution needed GDPR-compliant double opt-in and should integrate cleanly with the existing SvelteKit API endpoint pattern.
+</p>
+</div>
+<div id="outline-container-buttondown-api" class="outline-3">
+<h3 id="buttondown-api"><span class="section-number-3">8.1.</span> Buttondown API</h3>
+<div class="outline-text-3" id="text-buttondown-api">
+<p>
+I chose Buttondown for its developer-friendly API and minimal UI — it handles deliverability, unsubscribes, and confirmation emails while I just call one endpoint. Newsletter subscriptions use Buttondown's API:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-typescript">// /api/subscribe/+server.ts
+export const POST: RequestHandler = async ({ request }) =&gt; {
+  const { email } = await request.json();
+
+  // RFC 5321 validation
+  if (!isValidEmail(email)) {
+    return json({ error: 'Invalid email' }, { status: 400 });
+  }
+
+  const response = await fetch('https://api.buttondown.com/v1/subscribers', {
+    method: 'POST',
+    headers: {
+      Authorization: `Token ${BUTTONDOWN_API_KEY}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ email })
+  });
+
+  return json({ success: true });
+};
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-double-opt-in" class="outline-3">
+<h3 id="double-opt-in"><span class="section-number-3">8.2.</span> Double Opt-In</h3>
+<div class="outline-text-3" id="text-double-opt-in">
+<p>
+Buttondown handles confirmation emails, ensuring GDPR compliance and reducing spam.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-security-considerations" class="outline-2">
+<h2 id="security-considerations"><span class="section-number-2">9.</span> Security Considerations</h2>
+<div class="outline-text-2" id="text-security-considerations">
+<p>
+Professional security habits demanded proper hardening even for a personal blog. The site isn't just serving static HTML — it fetches and renders external content through the link preview proxy, loads org-mode-exported HTML into the DOM, accepts user input through newsletter subscriptions, and runs API endpoints that proxy to external services. Each of these is a potential XSS, injection, or data exfiltration vector.
+</p>
+
+<p>
+The task was to implement defense-in-depth: multiple independent security layers so that if any single defense fails, others still protect the site. This meant sanitizing all rendered HTML, restricting what resources the browser can load, validating all inputs, and hardening HTTP headers against common attack patterns.
+</p>
+</div>
+<div id="outline-container-html-sanitization" class="outline-3">
+<h3 id="html-sanitization"><span class="section-number-3">9.1.</span> HTML Sanitization</h3>
+<div class="outline-text-3" id="text-html-sanitization">
+<p>
+The most critical defense layer, since the site dynamically renders HTML from multiple sources (org-mode exports, external link previews). All user-facing HTML is sanitized with DOMPurify using strict allowlists:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-typescript">import DOMPurify from 'dompurify';
+
+const ALLOWED_TAGS = [
+  'article', 'section', 'nav', 'header', 'footer',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'p', 'ul', 'ol', 'li', 'a', 'strong', 'em',
+  'pre', 'code', 'blockquote', 'table', 'tr', 'td', 'th',
+  'img', 'figure', 'figcaption', 'svg', 'path'
+];
+
+const ALLOWED_ATTR = [
+  'id', 'class', 'href', 'src', 'alt', 'title',
+  'aria-label', 'aria-hidden', 'role',
+  'data-*', 'width', 'height'
+];
+
+export const sanitizeHtml = (html: string) =&gt; {
+  return DOMPurify.sanitize(html, {
+    ALLOWED_TAGS,
+    ALLOWED_ATTR,
+    ALLOWED_URI_REGEXP: /^(?:https?|mailto|tel):/i
+  });
+};
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-content-security-policy" class="outline-3">
+<h3 id="content-security-policy"><span class="section-number-3">9.2.</span> Content Security Policy</h3>
+<div class="outline-text-3" id="text-content-security-policy">
+<p>
+The CSP header restricts resource loading:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-typescript">// hooks.server.ts
+const csp = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' cdn.jsdelivr.net cdnjs.cloudflare.com",
+  "style-src 'self' 'unsafe-inline' cdn.jsdelivr.net",
+  "img-src 'self' data: blob: https:",
+  "font-src 'self' data: cdn.jsdelivr.net",
+  "connect-src 'self' api.github.com *.algolia.net",
+  "frame-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "upgrade-insecure-requests"
+].join('; ');
+
+response.headers.set('Content-Security-Policy', csp);
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-security-headers" class="outline-3">
+<h3 id="security-headers"><span class="section-number-3">9.3.</span> Security Headers</h3>
+<div class="outline-text-3" id="text-security-headers">
+<p>
+Additional headers prevent common attacks:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-typescript">response.headers.set('X-Frame-Options', 'SAMEORIGIN');
+response.headers.set('X-Content-Type-Options', 'nosniff');
+response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+response.headers.set('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+response.headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-input-validation" class="outline-3">
+<h3 id="input-validation"><span class="section-number-3">9.4.</span> Input Validation</h3>
+<div class="outline-text-3" id="text-input-validation">
+<p>
+All API inputs are validated:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-typescript">// Email validation (RFC 5321 compliant)
+const isValidEmail = (email: string): boolean =&gt; {
+  if (typeof email !== 'string') return false;
+  if (email.length &gt; 254) return false;
+
+  const [local, domain] = email.split('@');
+  if (!local || !domain) return false;
+  if (local.length &gt; 64) return false;
+  if (/\.\./.test(email)) return false;
+
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+};
+
+// URL validation
+const isValidUrl = (url: string): boolean =&gt; {
+  try {
+    const parsed = new URL(url);
+    return ['http:', 'https:'].includes(parsed.protocol);
+  } catch {
+    return false;
+  }
+};
+</pre>
+</div>
+</div>
+</div>
+</div>
+<div id="outline-container-accessibility" class="outline-2">
+<h2 id="accessibility"><span class="section-number-2">10.</span> Accessibility</h2>
+<div class="outline-text-2" id="text-accessibility">
+<p>
+A technical blog should be readable by everyone, including developers using screen readers, keyboard-only navigation, or high-contrast modes. The interactive features (3D graph, charts, search modals) introduced specific accessibility challenges — custom interactive widgets don't get keyboard support or screen reader announcements for free.
+</p>
+
+<p>
+The task was to maintain WCAG compliance across both the org-mode-exported static content and the custom interactive Svelte components, ensuring every feature works without a mouse and communicates its state to assistive technology.
+</p>
+</div>
+<div id="outline-container-semantic-html" class="outline-3">
+<h3 id="semantic-html"><span class="section-number-3">10.1.</span> Semantic HTML</h3>
+<div class="outline-text-3" id="text-semantic-html">
+<p>
+The foundation of accessibility is semantic HTML, and org-mode's export helps here by default — headings, paragraphs, lists, and tables all use correct elements. Org-mode exports clean semantic HTML:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-html">&lt;article&gt;
+  &lt;header&gt;
+    &lt;h1&gt;Post Title&lt;/h1&gt;
+    &lt;time datetime="2026-01-21"&gt;January 21, 2026&lt;/time&gt;
+  &lt;/header&gt;
+  &lt;section id="introduction"&gt;
+    &lt;h2&gt;Introduction&lt;/h2&gt;
+    &lt;p&gt;Content...&lt;/p&gt;
+  &lt;/section&gt;
+&lt;/article&gt;
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-aria-labels" class="outline-3">
+<h3 id="aria-labels"><span class="section-number-3">10.2.</span> ARIA Labels</h3>
+<div class="outline-text-3" id="text-aria-labels">
+<p>
+Interactive elements include ARIA attributes:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-html">&lt;button
+  aria-label="Toggle theme"
+  aria-pressed={isDark}
+  onclick={toggleTheme}
+&gt;
+  &lt;i class="fa-solid fa-moon" aria-hidden="true"&gt;&lt;/i&gt;
+&lt;/button&gt;
+
+&lt;dialog
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="modal-title"
+&gt;
+  &lt;h2 id="modal-title"&gt;Search&lt;/h2&gt;
+&lt;/dialog&gt;
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-keyboard-navigation" class="outline-3">
+<h3 id="keyboard-navigation"><span class="section-number-3">10.3.</span> Keyboard Navigation</h3>
+<div class="outline-text-3" id="text-keyboard-navigation">
+<p>
+All functionality is keyboard accessible:
+</p>
+
+<ul class="org-ul">
+<li><b>Tab</b>: Navigate between interactive elements</li>
+<li><b>Enter/Space</b>: Activate buttons</li>
+<li><b>Escape</b>: Close modals</li>
+<li><b>Cmd/Ctrl+K</b>: Open search</li>
+<li><b>Arrow keys</b>: Navigate search results</li>
+</ul>
+</div>
+</div>
+<div id="outline-container-focus-management" class="outline-3">
+<h3 id="focus-management"><span class="section-number-3">10.4.</span> Focus Management</h3>
+<div class="outline-text-3" id="text-focus-management">
+<p>
+Modals trap and restore focus:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-typescript">let previouslyFocusedElement: HTMLElement | null = null;
+
+function openModal() {
+  previouslyFocusedElement = document.activeElement as HTMLElement;
+  modalElement.focus();
+}
+
+function closeModal() {
+  previouslyFocusedElement?.focus();
+  previouslyFocusedElement = null;
+}
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-skip-link" class="outline-3">
+<h3 id="skip-link"><span class="section-number-3">10.5.</span> Skip Link</h3>
+<div class="outline-text-3" id="text-skip-link">
+<p>
+A skip link allows keyboard users to bypass navigation:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-html">&lt;a href="https://www.chiply.dev/#main-content" class="skip-link"&gt;
+  Skip to main content
+&lt;/a&gt;
+</pre>
+</div>
+</div>
+</div>
+</div>
+<div id="outline-container-performance-optimizations" class="outline-2">
+<h2 id="performance-optimizations"><span class="section-number-2">11.</span> Performance Optimizations</h2>
+<div class="outline-text-2" id="text-performance-optimizations">
+<p>
+The blog includes heavy dependencies — Three.js for the 3D graph, Plotly.js for interactive charts, Algolia for search, and multiple analytics scripts. Loading all of these eagerly on every page would produce a massive initial bundle, degrading Core Web Vitals and making the site sluggish on mobile devices or slow connections. A reader who just wants to read a blog post shouldn't download a WebGL renderer.
+</p>
+
+<p>
+The task was to ensure fast initial page loads regardless of which features a particular page uses, deferring expensive resources until they're actually needed while maintaining a smooth experience when they do load.
+</p>
+</div>
+<div id="outline-container-lazy-loading" class="outline-3">
+<h3 id="lazy-loading"><span class="section-number-3">11.1.</span> Lazy Loading</h3>
+<div class="outline-text-3" id="text-lazy-loading">
+<p>
+Heavy components load on demand, triggered only when they enter (or approach) the viewport:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-typescript">// IntersectionObserver for viewport-triggered loading
+const observer = new IntersectionObserver(
+  (entries) =&gt; {
+    entries.forEach(entry =&gt; {
+      if (entry.isIntersecting) {
+        loadComponent();
+        observer.unobserve(entry.target);
+      }
+    });
+  },
+  { rootMargin: '100px' }
+);
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-code-splitting" class="outline-3">
+<h3 id="code-splitting"><span class="section-number-3">11.2.</span> Code Splitting</h3>
+<div class="outline-text-3" id="text-code-splitting">
+<p>
+Dynamic imports split the bundle:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-typescript">// Only load Algolia when search opens
+const loadSearch = async () =&gt; {
+  const { default: algoliasearch } = await import('algoliasearch');
+  const { default: instantsearch } = await import('instantsearch.js');
+  // Initialize search...
+};
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-caching-strategy" class="outline-3">
+<h3 id="caching-strategy"><span class="section-number-3">11.3.</span> Caching Strategy</h3>
+<div class="outline-text-3" id="text-caching-strategy">
+<p>
+Different resources have different cache lifetimes:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Resource Type</th>
+<th scope="col" class="org-left">Browser Cache</th>
+<th scope="col" class="org-left">CDN Cache</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">Fonts</td>
+<td class="org-left">1 year</td>
+<td class="org-left">1 year</td>
+</tr>
+
+<tr>
+<td class="org-left">Static assets</td>
+<td class="org-left">1 year</td>
+<td class="org-left">1 year</td>
+</tr>
+
+<tr>
+<td class="org-left">API responses</td>
+<td class="org-left">5 minutes</td>
+<td class="org-left">1 hour</td>
+</tr>
+
+<tr>
+<td class="org-left">HTML pages</td>
+<td class="org-left">0</td>
+<td class="org-left">1 hour</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<div id="outline-container-image-optimization" class="outline-3">
+<h3 id="image-optimization"><span class="section-number-3">11.4.</span> Image Optimization</h3>
+<div class="outline-text-3" id="text-image-optimization">
+<p>
+Images are optimized with:
+</p>
+
+<ul class="org-ul">
+<li>WebP format where supported</li>
+<li>Lazy loading via <code>loading</code>"lazy"=</li>
+<li>Appropriate sizing with <code>srcset</code></li>
+<li>Placeholder aspect ratios to prevent CLS</li>
+</ul>
+</div>
+</div>
+</div>
+<div id="outline-container-versioning-and-releases" class="outline-2">
+<h2 id="versioning-and-releases"><span class="section-number-2">12.</span> Versioning and Releases</h2>
+<div class="outline-text-2" id="text-versioning-and-releases">
+<p>
+As the project grew with frequent commits — new features, bug fixes, content additions — the question of "what changed and when" became harder to answer. Without structured versioning, there's no way to communicate the significance of changes (is this a breaking change? a new feature? a patch?) or generate meaningful changelogs for anyone following the project.
+</p>
+
+<p>
+Setting up proper release engineering early, before the project accumulated hundreds of commits, would prevent future pain. The task was to automate version bumping and changelog generation from commit history, requiring only disciplined commit messages rather than manual bookkeeping.
+</p>
+</div>
+<div id="outline-container-semantic-versioning" class="outline-3">
+<h3 id="semantic-versioning"><span class="section-number-3">12.1.</span> Semantic Versioning</h3>
+<div class="outline-text-3" id="text-semantic-versioning">
+<p>
+The project uses SemVer with automated releases, where the version bump is determined entirely by commit message prefixes:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Commit Type</th>
+<th scope="col" class="org-left">Version Bump</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>fix:</code></td>
+<td class="org-left">PATCH (0.0.x)</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>feat:</code></td>
+<td class="org-left">MINOR (0.x.0)</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>BREAKING CHANGE:</code></td>
+<td class="org-left">MAJOR (x.0.0)</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<div id="outline-container-release-please" class="outline-3">
+<h3 id="release-please"><span class="section-number-3">12.2.</span> Release Please</h3>
+<div class="outline-text-3" id="text-release-please">
+<p>
+Google's release-please automates version management:
+</p>
+
+<ol class="org-ol">
+<li>Conventional commits trigger Release PRs</li>
+<li>PRs include changelog updates</li>
+<li>Merging creates GitHub releases and tags</li>
+<li><code>package.json</code> version updates automatically</li>
+</ol>
+</div>
+</div>
+<div id="outline-container-changelog-generation" class="outline-3">
+<h3 id="changelog-generation"><span class="section-number-3">12.3.</span> Changelog Generation</h3>
+<div class="outline-text-3" id="text-changelog-generation">
+<p>
+Changelogs are auto-generated from commit messages:
+</p>
+
+<pre class="example" id="org3dfa382">
+## [0.1.0] - 2026-01-21
+
+### Features
+- Add share button with social media platforms
+- Add 3D knowledge graph visualization
+
+### Bug Fixes
+- Fix theme flash on page load
+- Correct chart modal focus management
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-conclusion" class="outline-2">
+<h2 id="conclusion"><span class="section-number-2">13.</span> Conclusion</h2>
+<div class="outline-text-2" id="text-conclusion">
+<p>
+Building chiply.dev has been an exercise in thoughtful engineering. Every decision - from Svelte's compiled output to org-mode's literate programming - serves the goal of creating an engaging, performant, and accessible reading experience.
+</p>
+
+<p>
+The codebase reflects my belief that personal projects should be laboratories for exploring ideas. The recursive link previews might be over-engineered, but they taught me about iframe security policies. The 3D knowledge graph might be unnecessary, but it forced me to learn WebGL performance optimization.
+</p>
+
+<p>
+If you're building your own technical blog, I hope this post provides useful starting points. Feel free to explore the source code on GitHub, and don't hesitate to reach out with questions or suggestions.
+</p>
+</div>
+</div>
+<div id="outline-container-references" class="outline-2">
+<h2 id="references"><span class="section-number-2">14.</span> References</h2>
+<div class="outline-text-2" id="text-references">
+<ul class="org-ul">
+<li><a href="https://svelte.dev/docs">Svelte 5 Documentation</a></li>
+<li><a href="https://kit.svelte.dev/docs">SvelteKit Documentation</a></li>
+<li><a href="https://open-props.style">Open Props CSS</a></li>
+<li><a href="https://orgmode.org/manual/">Org Mode Manual</a></li>
+<li><a href="https://plotly.com/javascript/">Plotly.js Documentation</a></li>
+<li><a href="https://github.com/vasturiano/3d-force-graph">3D Force Graph</a></li>
+<li><a href="https://www.algolia.com/doc/">Algolia Documentation</a></li>
+<li><a href="https://github.com/cure53/DOMPurify">DOMPurify</a></li>
+<li><a href="https://web.dev/vitals/">Core Web Vitals</a></li>
+<li><a href="https://schema.org/BlogPosting">Schema.org BlogPosting</a></li>
+</ul>
+</div>
+</div>
+<div id="outline-container-tldr" class="outline-2">
+<h2 id="tldr"><span class="section-number-2">15.</span> tldr</h2>
+<div class="outline-text-2" id="text-tldr">
+<p>
+This post details the architectural decisions behind chiply.dev, a modern technical blog built with <a href="https://www.chiply.dev/#framework-selection">SvelteKit 2 and Svelte 5's new runes system</a> for explicit reactivity and compiled performance. The <a href="https://www.chiply.dev/#content-management--org-mode-to-html">content pipeline uses Emacs org-mode</a> for literate programming capabilities, exporting to HTML that gets processed server-side for metadata extraction and <a href="https://www.chiply.dev/#full-text-search-indexing">chunked into Algolia search records by heading</a>.
+</p>
+
+<p>
+The <a href="https://www.chiply.dev/#styling-architecture">styling leverages Open Props CSS custom properties</a> instead of Tailwind for semantic naming and lighter bundles, with a <a href="https://www.chiply.dev/#theme-system">sophisticated theme system</a> preventing flash-of-wrong-theme on load. The <a href="https://www.chiply.dev/#interactive-features">interactive features include a 3D knowledge graph</a> built with Three.js and WebGL, <a href="https://www.chiply.dev/#plotly-chart-integration">Plotly charts with lock/unlock mechanisms</a>, and the <a href="https://www.chiply.dev/#devpulse--commit-activity-grid">DevPulse commit activity visualization</a> showing GitHub contributions across multiple time scales.
+</p>
+
+<p>
+<a href="https://www.chiply.dev/#recursive-link-previews">Recursive link previews support 10 levels of nesting</a>, fetching content through a <a href="https://www.chiply.dev/#proxy-server">sanitizing proxy server</a> for external sites. The <a href="https://www.chiply.dev/#seo-optimization">SEO strategy includes comprehensive meta tags</a>, structured data with JSON-LD, and <a href="https://www.chiply.dev/#prerendering">full prerendering at build time</a>. <a href="https://www.chiply.dev/#analytics-and-tracking">Analytics combine Vercel's built-in monitoring</a> with custom engagement tracking for scroll depth and read completion, plus <a href="https://www.chiply.dev/#microsoft-clarity">Microsoft Clarity for heatmaps</a>.
+</p>
+
+<p>
+<a href="https://www.chiply.dev/#newsletter-integration">Newsletter subscriptions use Buttondown's API</a> with double opt-in for GDPR compliance. <a href="https://www.chiply.dev/#security-considerations">Security measures include DOMPurify HTML sanitization</a>, strict Content Security Policy headers, and <a href="https://www.chiply.dev/#input-validation">comprehensive input validation</a>. The site maintains <a href="https://www.chiply.dev/#accessibility">WCAG compliance through semantic HTML</a>, ARIA labels, and <a href="https://www.chiply.dev/#keyboard-navigation">full keyboard navigation support</a>.
+</p>
+
+<p>
+<a href="https://www.chiply.dev/#performance-optimizations">Performance optimizations include lazy loading</a>, code splitting with dynamic imports, and <a href="https://www.chiply.dev/#caching-strategy">aggressive caching strategies</a> differentiated by resource type. The <a href="https://www.chiply.dev/#versioning-and-releases">release process uses semantic versioning</a> with Google's release-please automating changelog generation from conventional commits.
+</p>
+</div>
+</div>

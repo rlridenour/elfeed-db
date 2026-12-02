@@ -1,0 +1,313 @@
+
+
+<div id="outline-container-about" class="outline-2">
+<h2 id="about"><span class="section-number-2">1.</span> About&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="spotify">spotify</span>&#xa0;<span class="completion">completion</span></span></h2>
+<div class="outline-text-2" id="text-about">
+
+<div id="org0b58f3a" class="figure">
+<p><img src="https://www.chiply.dev/images/spot-banner.jpeg" alt="spot-banner.jpeg" />
+</p>
+<p><span class="figure-number">Figure 1: </span>JPEG produced with <a href="https://openai.com/index/introducing-4o-image-generation/">DALL-E 4o</a></p>
+</div>
+
+<p>
+There are a few Spotify clients for Emacs.  Most of them predate the modern completion ecosystem, so they build their own UI from scratch: custom buffers, custom keymaps, custom rendering.  <a href="https://github.com/chiply/spot">spot</a> takes a different approach.  It's built entirely on <a href="https://github.com/minad/consult">consult</a>, <a href="https://github.com/oantolin/embark">embark</a>, and <a href="https://github.com/minad/marginalia">marginalia</a>, which means searching, acting on results, and reading metadata all use the same interfaces you already know.
+</p>
+</div>
+</div>
+<div id="outline-container-why-another-spotify-client" class="outline-2">
+<h2 id="why-another-spotify-client"><span class="section-number-2">2.</span> Why Another Spotify Client&#xa0;&#xa0;&#xa0;<span class="tag"><span class="spotify">spotify</span>&#xa0;<span class="motivation">motivation</span></span></h2>
+<div class="outline-text-2" id="text-why-another-spotify-client">
+<p>
+<a href="https://github.com/krisajenern/smudge">smudge</a> (formerly spotify.el) is the most established Emacs Spotify client.  It works, but it renders results in a custom tabulated-list buffer.  You search, wait for a buffer to pop up, navigate it with its own keybindings, and act on items through its own action system.  This is a parallel universe of interaction that doesn't benefit from any of the completion infrastructure you've invested in.
+</p>
+
+<blockquote class="pull-quote pull-right">
+<p>
+spot doesn't have its own UI idioms to learn.  The UI <i>is</i> consult + embark + marginalia.
+</p>
+</blockquote>
+
+<p>
+If you use <code>vertico</code> or <code>selectrum</code> for completion, <code>embark</code> for contextual actions, and <code>marginalia</code> for annotations, you already have a sophisticated interaction model.  spot plugs into that model directly.  Search results appear in your minibuffer completion framework.  Metadata shows up as marginalia annotations.  Actions are embark actions.  There's nothing new to learn, just Spotify data flowing through tools you already use.
+</p>
+</div>
+</div>
+<div id="outline-container-architecture" class="outline-2">
+<h2 id="architecture"><span class="section-number-2">3.</span> Architecture&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="design">design</span></span></h2>
+<div class="outline-text-2" id="text-architecture">
+<p>
+spot is modular by design.  Each concern lives in its own file:
+</p>
+
+<ul class="org-ul">
+<li><b>spot-auth.el</b>: OAuth2 authorization code flow with token refresh</li>
+<li><b>spot-search.el</b>: Mutex-guarded, cached search with argument parsing</li>
+<li><b>spot-consult.el</b>: Seven async consult sources (albums, artists, tracks, playlists, shows, episodes, audiobooks)</li>
+<li><b>spot-marginalia.el</b>: Annotation functions per content type</li>
+<li><b>spot-embark.el</b>: Action keymaps per content type</li>
+<li><b>spot-mode-line.el</b>: Currently-playing display with smart update timing</li>
+</ul>
+
+<p>
+The search layer deserves a note.  spot uses a mutex to serialize concurrent search requests and caches results by query string.  This matters because consult's async sources fire searches as you type, and Spotify's API has rate limits.  Without the mutex, rapid keystrokes could produce interleaved results or hit rate limits.  The cache prevents redundant API calls when you backspace and retype.
+</p>
+</div>
+<div id="outline-container-oauth2-flow" class="outline-3">
+<h3 id="oauth2-flow"><span class="section-number-3">3.1.</span> OAuth2 Flow</h3>
+<div class="outline-text-3" id="text-oauth2-flow">
+<p>
+Spotify requires OAuth2 for most API operations.  spot handles the authorization code grant flow: it opens the Spotify authorization URL in your browser, you log in and approve, then paste the authorization code back into Emacs.  The access token is stored in memory for the session, and spot refreshes it automatically when it expires.  You set <code>spot-client-id</code> and <code>spot-client-secret</code> from a <a href="https://developer.spotify.com/dashboard">Spotify Developer</a> application.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-search-and-navigation" class="outline-2">
+<h2 id="search-and-navigation"><span class="section-number-2">4.</span> Search and Navigation&#xa0;&#xa0;&#xa0;<span class="tag"><span class="spotify">spotify</span>&#xa0;<span class="consult">consult</span></span></h2>
+<div class="outline-text-2" id="text-search-and-navigation">
+<p>
+<code>M-x spot</code> opens a <code>consult--multi</code> search across all seven content types.  As you type, spot searches the Spotify API asynchronously and populates completion candidates.  Each content type has a narrowing key:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Key</th>
+<th scope="col" class="org-left">Content Type</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>a</code></td>
+<td class="org-left">Albums</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>A</code></td>
+<td class="org-left">Artists</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>p</code></td>
+<td class="org-left">Playlists</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>t</code></td>
+<td class="org-left">Tracks</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>s</code></td>
+<td class="org-left">Shows</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>e</code></td>
+<td class="org-left">Episodes</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>b</code></td>
+<td class="org-left">Audiobooks</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Narrowing works the way consult narrowing always works: press the narrowing key to filter to a single content type, or leave it open to see everything.
+</p>
+
+<p>
+Queries also support Spotify's field filter syntax via <code>--</code> separator.  For example, <code>radiohead -- --type=album</code> restricts the API query to albums only, which is more efficient than fetching everything and narrowing client-side.
+</p>
+</div>
+</div>
+<div id="outline-container-demo-search-playback" class="outline-2">
+<h2 id="demo-search-playback"><span class="section-number-2">5.</span> Demo: Search and Playback&#xa0;&#xa0;&#xa0;<span class="tag"><span class="spotify">spotify</span>&#xa0;<span class="demonstration">demonstration</span></span></h2>
+<div class="outline-text-2" id="text-demo-search-playback">
+<p>
+Here's a search session showing multi-source results, marginalia annotations, and playback control.
+</p>
+
+<video src="https://www.chiply.dev/videos/spot-search-playback.mp4" data-interactive-video>
+</video>
+</div>
+</div>
+<div id="outline-container-marginalia-annotations" class="outline-2">
+<h2 id="marginalia-annotations"><span class="section-number-2">6.</span> Marginalia Annotations&#xa0;&#xa0;&#xa0;<span class="tag"><span class="marginalia">marginalia</span>&#xa0;<span class="metadata">metadata</span></span></h2>
+<div class="outline-text-2" id="text-marginalia-annotations">
+<p>
+Each content type has its own marginalia annotator that pulls relevant metadata from the Spotify API response.  Here's what you see in the completion margin for each type:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Type</th>
+<th scope="col" class="org-left">Annotations</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">Albums</td>
+<td class="org-left">Artist, release date, track count</td>
+</tr>
+
+<tr>
+<td class="org-left">Artists</td>
+<td class="org-left">Popularity score, follower count</td>
+</tr>
+
+<tr>
+<td class="org-left">Tracks</td>
+<td class="org-left">Track number, artist, duration, album, release date</td>
+</tr>
+
+<tr>
+<td class="org-left">Playlists</td>
+<td class="org-left">Track count</td>
+</tr>
+
+<tr>
+<td class="org-left">Shows</td>
+<td class="org-left">Publisher, media type, episode count, description</td>
+</tr>
+
+<tr>
+<td class="org-left">Episodes</td>
+<td class="org-left">Release date, duration, description</td>
+</tr>
+
+<tr>
+<td class="org-left">Audiobooks</td>
+<td class="org-left">Publisher, narrator, author, description</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+This is pure marginalia integration.  The annotators register themselves when <code>spot-mode</code> is enabled and unregister when it's disabled.  If you don't use marginalia, spot still works, you just don't see the extra metadata.
+</p>
+</div>
+</div>
+<div id="outline-container-embark-actions" class="outline-2">
+<h2 id="embark-actions"><span class="section-number-2">7.</span> Embark Actions&#xa0;&#xa0;&#xa0;<span class="tag"><span class="embark">embark</span>&#xa0;<span class="actions">actions</span></span></h2>
+<div class="outline-text-2" id="text-embark-actions">
+<p>
+spot defines embark keymaps for every content type.  When you press your embark-act key on a completion candidate, you get actions appropriate to that type:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Key</th>
+<th scope="col" class="org-left">Action</th>
+<th scope="col" class="org-left">Available On</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>P</code></td>
+<td class="org-left">Play</td>
+<td class="org-left">All types</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>s</code></td>
+<td class="org-left">Show raw JSON data</td>
+<td class="org-left">All types</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>t</code></td>
+<td class="org-left">List tracks</td>
+<td class="org-left">Albums, artists, playlists</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>+</code></td>
+<td class="org-left">Add to playlist</td>
+<td class="org-left">Tracks only</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Listing an album's tracks, for example, opens a new consult search narrowed to that album's tracks.  From there you can play individual tracks, inspect them, or add them to a playlist, all through the same embark action system.
+</p>
+</div>
+</div>
+<div id="outline-container-mode-line" class="outline-2">
+<h2 id="mode-line"><span class="section-number-2">8.</span> Mode Line&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="modeline">modeline</span></span></h2>
+<div class="outline-text-2" id="text-mode-line">
+<p>
+When <code>spot-mode</code> is enabled, the mode line shows the currently playing track, artist, and album.  The display updates on a 30-second timer, with smart scheduling that calculates the time remaining in the current track to minimize unnecessary API calls.  The currently-playing text is displayed in Spotify green (<code>#1db954</code>) by default.
+</p>
+</div>
+</div>
+<div id="outline-container-player-controls" class="outline-2">
+<h2 id="player-controls"><span class="section-number-2">9.</span> Player Controls&#xa0;&#xa0;&#xa0;<span class="tag"><span class="spotify">spotify</span>&#xa0;<span class="playback">playback</span></span></h2>
+<div class="outline-text-2" id="text-player-controls">
+<p>
+spot provides standard player commands, all operating through Spotify Connect:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(spot-player-play)      ; Resume playback
+(spot-player-pause)     ; Pause playback
+(spot-player-next)      ; Skip to next track
+(spot-player-previous)  ; Skip to previous track
+</pre>
+</div>
+
+<p>
+There's also <code>spot-add-current-track-to-playlist</code>, which prompts you to select from your playlists (via consult, naturally) and adds whatever is currently playing.
+</p>
+</div>
+</div>
+<div id="outline-container-getting-started" class="outline-2">
+<h2 id="getting-started"><span class="section-number-2">10.</span> Getting Started&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="installation">installation</span></span></h2>
+<div class="outline-text-2" id="text-getting-started">
+<p>
+spot is on <a href="https://github.com/chiply/spot">GitHub</a>.  It requires Emacs 29.1+ and depends on consult, embark, marginalia, <code>ht</code>, and <code>dash</code>.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(use-package spot
+  :ensure (:host github :repo "chiply/spot")
+  :config
+  (setq spot-client-id "your-client-id"
+        spot-client-secret "your-client-secret")
+  (spot-mode 1))
+</pre>
+</div>
+
+<p>
+You'll need to create a Spotify Developer application at <a href="https://developer.spotify.com/dashboard">https://developer.spotify.com/dashboard</a> and set the redirect URI to <code>http://localhost:8080/callback</code>.  On first use, run <code>M-x spot-authorize</code> to complete the OAuth2 flow.  After that, <code>M-x spot</code> and start typing.
+</p>
+</div>
+</div>

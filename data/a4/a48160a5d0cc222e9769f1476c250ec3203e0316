@@ -1,0 +1,102 @@
+
+            <p>Something I see somewhat regularly when engineers adopt Rust, almost regardless
+of their level of experience, is the confusion between
+<a href="https://doc.rust-lang.org/stable/core/primitive.str.html"><code>&amp;str</code></a> and
+<a href="https://doc.rust-lang.org/stable/alloc/string/struct.String.html"><code>String</code></a>. To
+add to the confusion, both are used in different situations, one of them can
+transparently convert to the other under the correct conditions, and there is
+generally an optimal choice to be made.</p>
+<p>An important fact to notice is that <code>&amp;str</code> is a reference, which means it does
+not own the memory holding the string, it is merely a pointer to a string
+elsewhere. This means it has a known size and can thus be stored on the
+stack instead of on the heap, but limits where it can be passed. It can only be
+alive as long as its source also is alive.</p>
+<p>It is worth mentioning that most of this also holds for
+<a href="https://doc.rust-lang.org/stable/alloc/vec/struct.Vec.html"><code>Vec</code></a> vs.
+<a href="https://doc.rust-lang.org/stable/core/primitive.slice.html"><code>slice</code></a>.</p>
+<h2 id="function-arguments"><a href="#function-arguments">Function Arguments</a></h2>
+<p>If you are writing a function, it depends on whether you need a <code>String</code> within
+your function, or if a <code>&amp;str</code> will do. In general, we want to be as permissive as
+possible when accepting arguments, which means accepting a <code>&amp;str</code>.</p>
+<pre><span class="c-source c-rust"><span class="c-meta c-function c-rust"><span class="c-meta c-function c-rust"><span class="c-storage c-type c-function c-rust">fn</span> </span><span class="c-entity c-name c-function c-rust">show</span></span><span class="c-meta c-function c-rust"><span class="c-meta c-function c-parameters c-rust"><span class="c-punctuation c-section c-parameters c-begin c-rust">(</span><span class="c-variable c-parameter c-rust">s</span><span class="c-punctuation c-separator c-rust">:</span> <span class="c-keyword c-operator c-rust">&amp;</span><span class="c-storage c-type c-rust">str</span></span><span class="c-meta c-function c-rust"><span class="c-meta c-function c-parameters c-rust"><span class="c-punctuation c-section c-parameters c-end c-rust">)</span></span></span></span><span class="c-meta c-function c-rust"> </span><span class="c-meta c-function c-rust"><span class="c-meta c-block c-rust"><span class="c-punctuation c-section c-block c-begin c-rust">{</span>
+    <span class="c-support c-macro c-rust">println!</span><span class="c-meta c-group c-rust"><span class="c-punctuation c-section c-group c-begin c-rust">(</span></span><span class="c-meta c-group c-rust"><span class="c-string c-quoted c-double c-rust"><span class="c-punctuation c-definition c-string c-begin c-rust">&quot;</span><span class="c-constant c-other c-placeholder c-rust">{s}</span><span class="c-punctuation c-definition c-string c-end c-rust">&quot;</span></span></span><span class="c-meta c-group c-rust"><span class="c-punctuation c-section c-group c-end c-rust">)</span></span><span class="c-punctuation c-terminator c-rust">;</span>
+</span><span class="c-meta c-block c-rust"><span class="c-punctuation c-section c-block c-end c-rust">}</span></span></span>
+
+<span class="c-comment c-line c-double-slash c-rust"><span class="c-punctuation c-definition c-comment c-rust">//</span> Both work.
+</span><span class="c-support c-function c-rust">show</span><span class="c-meta c-group c-rust"><span class="c-punctuation c-section c-group c-begin c-rust">(</span><span class="c-string c-quoted c-double c-rust"><span class="c-punctuation c-definition c-string c-begin c-rust">&quot;</span>foo<span class="c-punctuation c-definition c-string c-end c-rust">&quot;</span></span></span><span class="c-meta c-group c-rust"><span class="c-punctuation c-section c-group c-end c-rust">)</span></span><span class="c-punctuation c-terminator c-rust">;</span>
+<span class="c-support c-function c-rust">show</span><span class="c-meta c-group c-rust"><span class="c-punctuation c-section c-group c-begin c-rust">(</span><span class="c-keyword c-operator c-rust">&amp;</span><span class="c-support c-type c-rust">String</span><span class="c-meta c-path c-rust"><span class="c-punctuation c-accessor c-rust">::</span></span>from<span class="c-meta c-group c-rust"><span class="c-punctuation c-section c-group c-begin c-rust">(</span><span class="c-string c-quoted c-double c-rust"><span class="c-punctuation c-definition c-string c-begin c-rust">&quot;</span>foo<span class="c-punctuation c-definition c-string c-end c-rust">&quot;</span></span></span><span class="c-meta c-group c-rust"><span class="c-punctuation c-section c-group c-end c-rust">)</span></span></span><span class="c-meta c-group c-rust"><span class="c-punctuation c-section c-group c-end c-rust">)</span></span><span class="c-punctuation c-terminator c-rust">;</span>
+</span></pre>
+<p>This works because <code>String</code> has an implementation for <a href="https://dev-doc.rust-lang.org/stable/core/ops/trait.Deref.html"><code>Deref&lt;Target = str&gt;</code></a>, which
+means it can be dereferenced into a <code>&amp;str</code> that is just a pointer to its
+internal string slice. This in turn implies that the <code>&amp;str</code> generated from
+dereferencing is only alive as long as the <code>String</code> is alive, as discussed
+above.</p>
+<p>Should the function require a <code>String</code>, for example to insert it into a struct,
+the best solution is to accept an <a href="https://doc.rust-lang.org/stable/core/convert/trait.Into.html"><code>impl Into&lt;String&gt;</code></a>.</p>
+<pre><span class="c-source c-rust"><span class="c-meta c-struct c-rust"><span class="c-storage c-type c-struct c-rust">struct</span> </span><span class="c-meta c-struct c-rust"><span class="c-entity c-name c-struct c-rust">Foo</span> </span><span class="c-meta c-struct c-rust"><span class="c-meta c-block c-rust"><span class="c-punctuation c-section c-block c-begin c-rust">{</span>
+    <span class="c-variable c-other c-member c-rust">s</span><span class="c-punctuation c-separator c-rust">:</span> String,
+</span><span class="c-meta c-block c-rust"><span class="c-punctuation c-section c-block c-end c-rust">}</span></span></span>
+
+<span class="c-meta c-impl c-rust"><span class="c-storage c-type c-impl c-rust">impl</span> </span><span class="c-meta c-impl c-rust"><span class="c-entity c-name c-impl c-rust">Foo</span> </span><span class="c-meta c-impl c-rust"><span class="c-meta c-block c-rust"><span class="c-punctuation c-section c-block c-begin c-rust">{</span>
+    <span class="c-meta c-function c-rust"><span class="c-meta c-function c-rust"><span class="c-storage c-type c-function c-rust">fn</span> </span><span class="c-entity c-name c-function c-rust">new</span></span><span class="c-meta c-function c-rust"><span class="c-meta c-function c-parameters c-rust"><span class="c-punctuation c-section c-parameters c-begin c-rust">(</span><span class="c-variable c-parameter c-rust">s</span><span class="c-punctuation c-separator c-rust">:</span> impl <span class="c-meta c-generic c-rust">Into<span class="c-punctuation c-definition c-generic c-begin c-rust">&lt;</span>String<span class="c-punctuation c-definition c-generic c-end c-rust">&gt;</span></span></span><span class="c-meta c-function c-rust"><span class="c-meta c-function c-parameters c-rust"><span class="c-punctuation c-section c-parameters c-end c-rust">)</span></span></span></span><span class="c-meta c-function c-rust"> <span class="c-meta c-function c-return-type c-rust"><span class="c-punctuation c-separator c-rust">-&gt;</span> <span class="c-storage c-type c-rust">Self</span></span> </span><span class="c-meta c-function c-rust"><span class="c-meta c-block c-rust"><span class="c-punctuation c-section c-block c-begin c-rust">{</span>
+        <span class="c-storage c-type c-rust">Self</span> <span class="c-meta c-block c-rust"><span class="c-punctuation c-section c-block c-begin c-rust">{</span>
+            s<span class="c-punctuation c-separator c-rust">:</span> s.<span class="c-support c-function c-rust">into</span><span class="c-meta c-group c-rust"><span class="c-punctuation c-section c-group c-begin c-rust">(</span></span><span class="c-meta c-group c-rust"><span class="c-punctuation c-section c-group c-end c-rust">)</span></span><span class="c-punctuation c-separator c-rust">,</span>
+        </span><span class="c-meta c-block c-rust"><span class="c-punctuation c-section c-block c-end c-rust">}</span></span>
+    </span><span class="c-meta c-block c-rust"><span class="c-punctuation c-section c-block c-end c-rust">}</span></span></span>
+</span><span class="c-meta c-block c-rust"><span class="c-punctuation c-section c-block c-end c-rust">}</span></span></span>
+
+<span class="c-comment c-line c-double-slash c-rust"><span class="c-punctuation c-definition c-comment c-rust">//</span> Both work.
+</span><span class="c-meta c-path c-rust">Foo<span class="c-punctuation c-accessor c-rust">::</span></span>new<span class="c-meta c-group c-rust"><span class="c-punctuation c-section c-group c-begin c-rust">(</span><span class="c-string c-quoted c-double c-rust"><span class="c-punctuation c-definition c-string c-begin c-rust">&quot;</span>foo<span class="c-punctuation c-definition c-string c-end c-rust">&quot;</span></span></span><span class="c-meta c-group c-rust"><span class="c-punctuation c-section c-group c-end c-rust">)</span></span><span class="c-punctuation c-terminator c-rust">;</span>
+<span class="c-meta c-path c-rust">Foo<span class="c-punctuation c-accessor c-rust">::</span></span>new<span class="c-meta c-group c-rust"><span class="c-punctuation c-section c-group c-begin c-rust">(</span><span class="c-support c-type c-rust">String</span><span class="c-meta c-path c-rust"><span class="c-punctuation c-accessor c-rust">::</span></span>from<span class="c-meta c-group c-rust"><span class="c-punctuation c-section c-group c-begin c-rust">(</span><span class="c-string c-quoted c-double c-rust"><span class="c-punctuation c-definition c-string c-begin c-rust">&quot;</span>foo<span class="c-punctuation c-definition c-string c-end c-rust">&quot;</span></span></span><span class="c-meta c-group c-rust"><span class="c-punctuation c-section c-group c-end c-rust">)</span></span></span><span class="c-meta c-group c-rust"><span class="c-punctuation c-section c-group c-end c-rust">)</span></span><span class="c-punctuation c-terminator c-rust">;</span>
+</span></pre>
+<p>This interface allows the caller to pass either type, and if they pass a
+<code>String</code> the <code>.into()</code> gets optimized away into a no-op. In comparison,
+accepting a <code>&amp;str</code> and constructing a <code>String</code> within the function would be
+similarly permissive, but wasteful if the caller already had a <code>String</code>.</p>
+<h2 id="function-return-values"><a href="#function-return-values">Function Return Values</a></h2>
+<p>When returning a string from a function, the decision depends a bit more on
+context. Return a <code>&amp;str</code> in one of two situations:</p>
+<ol>
+<li>You are returning a static string that you don’t expect to be mutated later
+on, such as an error or log message.</li>
+</ol>
+<pre><span class="c-source c-rust"><span class="c-meta c-function c-rust"><span class="c-meta c-function c-rust"><span class="c-storage c-type c-function c-rust">fn</span> </span><span class="c-entity c-name c-function c-rust">foo</span></span><span class="c-meta c-function c-rust"><span class="c-meta c-function c-parameters c-rust"><span class="c-punctuation c-section c-parameters c-begin c-rust">(</span></span><span class="c-meta c-function c-rust"><span class="c-meta c-function c-parameters c-rust"><span class="c-punctuation c-section c-parameters c-end c-rust">)</span></span></span></span><span class="c-meta c-function c-rust"> <span class="c-meta c-function c-return-type c-rust"><span class="c-punctuation c-separator c-rust">-&gt;</span> <span class="c-keyword c-operator c-rust">&amp;</span><span class="c-storage c-modifier c-lifetime c-rust">&#39;static</span> <span class="c-storage c-type c-rust">str</span></span> </span><span class="c-meta c-function c-rust"><span class="c-meta c-block c-rust"><span class="c-punctuation c-section c-block c-begin c-rust">{</span>
+   <span class="c-string c-quoted c-double c-rust"><span class="c-punctuation c-definition c-string c-begin c-rust">&quot;</span>foo<span class="c-punctuation c-definition c-string c-end c-rust">&quot;</span></span>
+</span><span class="c-meta c-block c-rust"><span class="c-punctuation c-section c-block c-end c-rust">}</span></span></span>
+</span></pre>
+<ol start="2">
+<li>You are extracting the returned string from one of the function arguments,
+such as a substring matching some precondition. In this case it is usually
+prudent to not pay the cost to allocate a new <code>String</code> if the caller might
+not need it, and leave it up to the caller instead.</li>
+</ol>
+<pre><span class="c-source c-rust"><span class="c-meta c-function c-rust"><span class="c-meta c-function c-rust"><span class="c-storage c-type c-function c-rust">fn</span> </span><span class="c-entity c-name c-function c-rust">start</span></span><span class="c-meta c-function c-rust"><span class="c-meta c-function c-parameters c-rust"><span class="c-punctuation c-section c-parameters c-begin c-rust">(</span><span class="c-variable c-parameter c-rust">s</span><span class="c-punctuation c-separator c-rust">:</span> <span class="c-keyword c-operator c-rust">&amp;</span><span class="c-storage c-type c-rust">str</span></span><span class="c-meta c-function c-rust"><span class="c-meta c-function c-parameters c-rust"><span class="c-punctuation c-section c-parameters c-end c-rust">)</span></span></span></span><span class="c-meta c-function c-rust"> <span class="c-meta c-function c-return-type c-rust"><span class="c-punctuation c-separator c-rust">-&gt;</span> <span class="c-keyword c-operator c-rust">&amp;</span><span class="c-storage c-type c-rust">str</span></span> </span><span class="c-meta c-function c-rust"><span class="c-meta c-block c-rust"><span class="c-punctuation c-section c-block c-begin c-rust">{</span>
+   <span class="c-keyword c-operator c-rust">&amp;</span>s<span class="c-meta c-group c-rust"><span class="c-punctuation c-section c-group c-begin c-rust">[</span><span class="c-keyword c-operator c-rust">..</span><span class="c-constant c-numeric c-integer c-decimal c-rust">5</span><span class="c-punctuation c-section c-group c-end c-rust">]</span></span>
+</span><span class="c-meta c-block c-rust"><span class="c-punctuation c-section c-block c-end c-rust">}</span></span></span>
+</span></pre>
+<p>Otherwise, return a <code>String</code>. The compiler will often force you to do so when
+appropriate.</p>
+<h2 id="struct-fields"><a href="#struct-fields">Struct Fields</a></h2>
+<p>Struct fields mostly match the second rule of function return values, embed
+a <code>&amp;str</code> in a struct only if the struct will relate to the origin of the <code>&amp;str</code>.
+Again, thinking about finding substrings, one could imagine this struct:</p>
+<pre><span class="c-source c-rust"><span class="c-meta c-struct c-rust"><span class="c-storage c-type c-struct c-rust">struct</span> </span><span class="c-meta c-struct c-rust"><span class="c-meta c-generic c-rust"><span class="c-entity c-name c-struct c-rust">SubstringMatch</span><span class="c-meta c-generic c-rust"><span class="c-punctuation c-definition c-generic c-begin c-rust">&lt;</span><span class="c-storage c-modifier c-lifetime c-rust">&#39;a</span><span class="c-punctuation c-definition c-generic c-end c-rust">&gt;</span></span></span></span><span class="c-meta c-struct c-rust"> </span><span class="c-meta c-struct c-rust"><span class="c-meta c-block c-rust"><span class="c-punctuation c-section c-block c-begin c-rust">{</span>
+    <span class="c-comment c-line c-documentation c-rust"><span class="c-punctuation c-definition c-comment c-rust">///</span> The location of the match.
+</span>    <span class="c-variable c-other c-member c-rust">start</span><span class="c-punctuation c-separator c-rust">:</span> <span class="c-storage c-type c-rust">usize</span>,
+    <span class="c-comment c-line c-documentation c-rust"><span class="c-punctuation c-definition c-comment c-rust">///</span> The matching substring.
+</span>    <span class="c-variable c-other c-member c-rust">text</span><span class="c-punctuation c-separator c-rust">:</span> <span class="c-keyword c-operator c-rust">&amp;</span><span class="c-storage c-modifier c-lifetime c-rust">&#39;a</span> <span class="c-storage c-type c-rust">str</span>,
+</span><span class="c-meta c-block c-rust"><span class="c-punctuation c-section c-block c-end c-rust">}</span></span></span>
+</span></pre>
+<p>The compiler will force you to spell out the lifetimes, commonly <code>&lt;'a&gt;</code> by
+convention, which in this case dictates that the entire <code>SubstringMatch</code> struct
+can only be alive as long as the <code>&amp;str</code> in the <code>text</code> field is, otherwise we
+would have a pointer pointing to unknown memory. This means <code>SubstringMatch</code> is
+only useful in contexts where the entire original string is also alive in, which
+is not an unreasonable assumption. Incidentally it also means the original
+string cannot be mutated while a <code>SubstringMatch</code> is holding a reference to it.
+In return we gain some efficiency by embedding a pointer into the original
+string instead of constructing a new <code>String</code> every time, using up memory to
+store duplicate strings and paying the performance penalty for extra
+allocations.</p>
+
+        

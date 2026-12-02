@@ -1,0 +1,429 @@
+
+
+<div id="outline-container-tldr" class="outline-2">
+<h2 id="tldr"><span class="section-number-2">1.</span> TLDR&#xa0;&#xa0;&#xa0;<span class="tag"><span class="tldr">tldr</span></span></h2>
+<div class="outline-text-2" id="text-tldr">
+
+<div id="org086ae24" class="figure">
+<p><img src="https://www.chiply.dev/images/july-emacs-carnival-banner.jpeg" alt="july-emacs-carnival-banner.jpeg" class="pull-image-left" width="375" />
+</p>
+</div>
+
+<p>
+Two technologies have endowed every editor with IDE superpowers this past decade: <b>tree-sitter</b>, a generic incremental parser that gives your editor a live syntax tree of your code, and the <b>Language Server Protocol (LSP)</b>, a generic <b>client-server protocol</b> that gives your editor code intelligence features like linting, type-checking, auto-completion, and code navigation.  Each one replaces an M×N fan-out of per-language, per-editor hacks with a single, language- and editor-agnostic protocol.  Emacs has merged support for both into its core, and shipped them in Emacs 29.1 (three years ago this month!).  This post explains what each one does, visualizes a real-life tree-sitter parse tree, and recounts how both technologies made their way upstream into the glorious Emacs core.
+</p>
+
+<div id="treesitter_ast_module_hook" class="plotly-plot" style="clear: both;"></div>
+<p style="text-align: center; font-size: 0.85em; opacity: 0.75; margin: 4px 0 0;">An interactive visualization of the syntax tree tree-sitter builds from a small Python module — hover any node for details, click to zoom into a subtree.  <a href="https://www.chiply.dev/#what-the-tree-actually-looks-like">Two more of these live further down the post</a>.</p>
+</div>
+</div>
+<div id="outline-container-about" class="outline-2">
+<h2 id="about"><span class="section-number-2">2.</span> About&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="carnival">carnival</span>&#xa0;<span class="programming">programming</span></span></h2>
+<div class="outline-text-2" id="text-about">
+<p>
+This is my entry for July's <a href="https://plaindrops.de/blog/2026/emacscarnival2607/">Emacs Carnival</a>, hosted by Andy over at Plain DrOps.  The theme is <b>Programming</b>, i.e. Emacs as a programming environment.  I've done these before (<a href="https://www.chiply.dev/post-emacs-carnival-may">May</a> was about deep Emacs patterns, <a href="https://www.chiply.dev/post-june-emacs-carnival">June</a> about Emacs teaching you Emacs), and this month I want to push back on my least favorite meme: that Emacs is arcane; rusty and dusty; old news; the "<b>E</b>ditor for <b>M</b>iddle <b>A</b>ged <b>C</b>omputer <b>S</b>cientists".
+</p>
+
+<p>
+Emacs has been under <a href="https://www.reddit.com/r/emacs/comments/1uo4t5e/new_contributors_to_gnu_emacs_over_time/">active development by a growing number of contributors</a>, and is surprisingly modern.  As two <i>language-agnostic</i> protocols for IDE features arose (tree-sitter for syntax and LSP for semantics), Emacs developers quickly merged support for both into core.  More interestingly, they made them usable in the editor by integrating them into the Emacs machinery that predates them by decades.
+</p>
+
+<p>
+The first suggested topic in the carnival is "Language <i>Specific</i> Setups" and, given the utility of tree-sitter and LSP, I couldn't help but misinterpret this suggestion intentionally and create a post on my "Language <i>Generic</i> Setup".
+</p>
+</div>
+</div>
+<div id="outline-container-the-m-n-tax" class="outline-2">
+<h2 id="the-m-n-tax"><span class="section-number-2">3.</span> The Combinatorial Woes of M×N&#xa0;&#xa0;&#xa0;<span class="tag"><span class="leverage">leverage</span>&#xa0;<span class="architecture">architecture</span></span></h2>
+<div class="outline-text-2" id="text-the-m-n-tax">
+<p>
+Traditionally, in most IDEs "support for language X" meant one implementation per editor, per language.
+</p>
+
+<p>
+Syntax highlighting was a mixed bag of regular expressions that <i>approximated</i> the language's grammar.
+</p>
+
+<p>
+Navigation ("jump to the function I'm in") was basically regex guesswork.  Completion and go-to-definition, if they were even available, came from language-specific plugins of wildly varying quality.
+</p>
+
+<p>
+With M editors and N languages, the world had to write (and maintain, and debug) M×N of these plugins.  The modern fix is the classic programmer's reflex of establishing a generic layer, or protocol, in the middle, and paying a much more affordable M+N tax instead (<a href="https://langserver.org/">the framing the LSP community itself uses</a>).
+</p>
+
+<p>
+This reflex is older than any editor in the diagram below, by the way.  It's the <a href="https://en.wikipedia.org/wiki/UNCOL">UNCOL</a> argument from 1958, which suggested putting one universal intermediate language between M source languages and N machines, and M×N compilers become M+N.  UNCOL itself never shipped, but its argument became the standard justification for compiler intermediate representations, and the argument is just as valid for editor tooling.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-mermaid"><span style="color: #6052cf;">graph</span> <span style="color: #065fff;">TB</span>
+    <span style="color: #6052cf;">subgraph</span> before<span style="color: #008858;">[</span><span style="color: #4250ef;">"Before: </span><span style="color: #4250ef;">every editor reimplements every language (M &#215; N)"</span><span style="color: #008858;">]</span>
+        direction <span style="color: #065fff;">LR</span>
+        A1<span style="color: #008858;">[</span>Emacs<span style="color: #008858;">]</span> <span style="color: #cf25aa;">---</span> B1<span style="color: #008858;">[</span>Python<span style="color: #008858;">]</span>
+        A1 <span style="color: #cf25aa;">---</span> B2<span style="color: #008858;">[</span>Rust<span style="color: #008858;">]</span>
+        A1 <span style="color: #cf25aa;">---</span> B3<span style="color: #008858;">[</span>TypeScript<span style="color: #008858;">]</span>
+        A2<span style="color: #008858;">[</span>Vim<span style="color: #008858;">]</span> <span style="color: #cf25aa;">---</span> B1
+        A2 <span style="color: #cf25aa;">---</span> B2
+        A2 <span style="color: #cf25aa;">---</span> B3
+        A3<span style="color: #008858;">[</span>VS Code<span style="color: #008858;">]</span> <span style="color: #cf25aa;">---</span> B1
+        A3 <span style="color: #cf25aa;">---</span> B2
+        A3 <span style="color: #cf25aa;">---</span> B3
+    <span style="color: #6052cf;">end</span>
+    <span style="color: #6052cf;">subgraph</span> after<span style="color: #008858;">[</span><span style="color: #4250ef;">"After: </span><span style="color: #4250ef;">one generic layer in the middle (M + N)"</span><span style="color: #008858;">]</span>
+        direction <span style="color: #065fff;">LR</span>
+        C1<span style="color: #008858;">[</span>Emacs<span style="color: #008858;">]</span> <span style="color: #cf25aa;">--&gt;</span> MID<span style="color: #008858;">(</span><span style="color: #4f54aa;">(</span><span style="color: #4250ef;">"tree-sitter&lt;br/&gt;+ LSP"</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+        C2<span style="color: #008858;">[</span>Vim<span style="color: #008858;">]</span> <span style="color: #cf25aa;">--&gt;</span> MID
+        C3<span style="color: #008858;">[</span>VS Code<span style="color: #008858;">]</span> <span style="color: #cf25aa;">--&gt;</span> MID
+        MID <span style="color: #cf25aa;">--&gt;</span> D1<span style="color: #008858;">[</span>Python grammar &amp; server<span style="color: #008858;">]</span>
+        MID <span style="color: #cf25aa;">--&gt;</span> D2<span style="color: #008858;">[</span>Rust grammar &amp; server<span style="color: #008858;">]</span>
+        MID <span style="color: #cf25aa;">--&gt;</span> D3<span style="color: #008858;">[</span>TypeScript grammar &amp; server<span style="color: #008858;">]</span>
+    <span style="color: #6052cf;">end</span>
+    before ~~~ after
+</pre>
+</div>
+
+<p>
+Tree-sitter provides the answer to <i>"what is this text, structurally?"</i> — it can tell the editor that characters 4 through 7 are a function name.  LSP provides the answer to <i>"what does this text mean, in this project?"</i> — it knows that the function is defined in another file, is called from twelve places, and is missing an argument, etc&#x2026;.  These two layers solve "syntax and semantics" in a graceful, reusable way.
+</p>
+</div>
+</div>
+<div id="outline-container-tree-sitter-a-parse-tree-on-every-keystroke" class="outline-2">
+<h2 id="tree-sitter-a-parse-tree-on-every-keystroke"><span class="section-number-2">4.</span> Tree-sitter: a Fresh Parse Tree on Every Keystroke&#xa0;&#xa0;&#xa0;<span class="tag"><span class="treesitter">treesitter</span>&#xa0;<span class="parsing">parsing</span></span></h2>
+<div class="outline-text-2" id="text-tree-sitter-a-parse-tree-on-every-keystroke">
+<p>
+<a href="https://tree-sitter.github.io/tree-sitter/">Tree-sitter</a>, started by Max Brunsfeld while working on Atom at GitHub, is a parser <i>generator</i> plus an incremental parsing library.  Rather than implementing a boat-load of regular expressions, you provide tree-sitter with a language's <i>grammar</i>, tree-sitter compiles it into a small C library, and any tool can then parse that language.  Each grammar is its own small repository.  The canonical ones live under the <a href="https://github.com/tree-sitter">tree-sitter GitHub org</a> (e.g. <a href="https://github.com/tree-sitter/tree-sitter-python">tree-sitter-python</a>, the grammar behind every tree in this post), and the community maintains <a href="https://github.com/tree-sitter/tree-sitter/wiki/List-of-parsers">a list of hundreds more</a>.
+</p>
+
+<p>
+Compilers typically wouldn't work well for providing live feedback in the text-editing use case, but there are two properties that make tree-sitter performant and robust enough to be editor-grade:
+</p>
+
+<ol class="org-ol">
+<li><b>It's incremental.</b>  When you type a character, tree-sitter doesn't re-parse the file, but rather <i>patches</i> the existing tree in microseconds.  The result is that you have an up-to-date parse tree, <i>immediately</i>, <i>on every keystroke</i>.</li>
+<li><b>It's error-tolerant.</b>  Code being edited is malformed almost all of the time, because you are mid-keystroke more often than not.  Tree-sitter handles this gracefully and keeps the rest of the tree intact instead of failing at the first syntax error.</li>
+</ol>
+
+<p>
+These aren't new ideas so much as ideas finally made practical.  The figure below comes from the 1998 Berkeley dissertation that inspired tree-sitter's development, and it shows the incremental trick.  As an edit arrives, the parser restores a consistent tree by creating just <i>two</i> new nodes (black) and adjusting a handful of others (gray).  Every other node in the tree is reused as-is.  This is a phenomenal paper, by the way, I highly recommend you read it.
+</p>
+
+
+<div id="org209217b" class="figure">
+<p><img src="https://www.chiply.dev/images/wagner-incremental-parsing.png" alt="wagner-incremental-parsing.png" width="650" />
+</p>
+<p><span class="figure-number">Figure 1: </span>From Tim Wagner's 1998 Berkeley dissertation, <a href="https://www2.eecs.berkeley.edu/Pubs/TechRpts/1997/CSD-97-946.pdf">Practical Algorithms for Incremental Software Development Environments</a> (his Figure 4.3), the work tree-sitter's incremental parsing builds on.  Dashed lines are the paths walked to reach the edit site.</p>
+</div>
+</div>
+<div id="outline-container-what-the-tree-actually-looks-like" class="outline-3">
+<h3 id="what-the-tree-actually-looks-like"><span class="section-number-3">4.1.</span> Looking at Concrete Trees</h3>
+<div class="outline-text-3" id="text-what-the-tree-actually-looks-like">
+<p>
+You'll most often hear these trees called <a href="https://en.wikipedia.org/wiki/Abstract_syntax_tree">Abstract Syntax Trees (ASTs)</a>.  Tree-sitter's own docs use the term, but strictly speaking, tree-sitter produces a <i>concrete</i> syntax tree (CST).  While an AST discards everything that stops mattering once the structure is known (keywords, parentheses, punctuation), a CST keeps every last token of the source.  Editors need the concrete version, because you can't highlight a <code>def</code> you've thrown away.  You'll see this in the charts below, where the keyword and punctuation tokens appear in the tree, in gray.
+</p>
+
+<p>
+Here I show a few examples, in order of increasing complexity, of the syntax trees that tree-sitter actually produces from Python code.
+</p>
+
+<p>
+There are many ways to visualize these trees.  Mine are drawn with <a href="https://plotly.com/python/">plotly</a> as an icicle chart.  Each tile is a node in the tree.  A tile's width is proportional to the amount of source code the node covers, and its children sit beneath it.  Color encodes the node's role in the code. These charts are <b>interactive</b> and <b>fun to play with</b> (which is why I created three examples!).  You can hover over any tile to see the node type and the exact source bytes it covers, and you can click a tile to zoom into its subtree (the breadcrumb bar that appears on top zooms you back out).
+</p>
+</div>
+<div id="outline-container-fibonacci" class="outline-4">
+<h4 id="fibonacci"><span class="section-number-4">4.1.1.</span> Fibona-tree</h4>
+<div class="outline-text-4" id="text-fibonacci">
+<p>
+Here's everyone's favorite, flogged-to-death fibanacci function:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">fib</span><span style="color: #008858;">(</span>n<span style="color: #008858;">)</span>:
+    <span style="color: #6052cf;">if</span> n <span style="color: #202020;">&lt;</span> 2:
+        <span style="color: #6052cf;">return</span> n
+    <span style="color: #6052cf;">return</span> fib<span style="color: #008858;">(</span>n <span style="color: #202020;">-</span> 1<span style="color: #008858;">)</span> <span style="color: #202020;">+</span> fib<span style="color: #008858;">(</span>n <span style="color: #202020;">-</span> 2<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+Here is the tree that tree-sitter produces.
+</p>
+
+<div id="treesitter_ast" class="plotly-plot"></div>
+
+<p>
+Notice how the tree covers the text completely.  Even <code>def</code> and each <code>(</code> get a node — remember, that's the <i>concrete</i> in "concrete syntax tree".  Any syntactical question or request the editor has ("am I inside a function?", "select the whole <code>if</code> statement", "highlight this as a parameter") can be answered by querying this tree.
+</p>
+
+<p>
+Something I love about Emacs's support for this is that you don't need my chart to see these trees concretely.  In Emacs 29+, you can open any <code>*-ts-mode</code> buffer and run <code>M-x treesit-explore-mode</code>.  Then Emacs shows you this same live tree and highlights the node at point as you move.  In this way, and very much in the spirit of <a href="https://www.chiply.dev/post-june-emacs-carnival">last month's post on discoverability and introspection</a>, Emacs can show you its own parse trees.
+</p>
+</div>
+</div>
+<div id="outline-container-scaling-up-quicksort" class="outline-4">
+<h4 id="scaling-up-quicksort"><span class="section-number-4">4.1.2.</span> Scaling Up: quicksort</h4>
+<div class="outline-text-4" id="text-scaling-up-quicksort">
+<p>
+Here's a more complicated tree for a quicksort algorithm, implemented using list comprehensions, which are not as intuitively tree-like:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">quicksort</span><span style="color: #008858;">(</span>xs<span style="color: #008858;">)</span>:
+    <span style="color: #6052cf;">if</span> <span style="color: #ba35af;">len</span><span style="color: #008858;">(</span>xs<span style="color: #008858;">)</span> <span style="color: #202020;">&lt;=</span> 1:
+        <span style="color: #6052cf;">return</span> xs
+    <span style="color: #1f77bb;">pivot</span>, <span style="color: #1f77bb;">rest</span> <span style="color: #202020;">=</span> xs<span style="color: #008858;">[</span>0<span style="color: #008858;">]</span>, xs<span style="color: #008858;">[</span>1:<span style="color: #008858;">]</span>
+    <span style="color: #1f77bb;">lo</span> <span style="color: #202020;">=</span> <span style="color: #008858;">[</span>x <span style="color: #6052cf;">for</span> x <span style="color: #6052cf;">in</span> rest <span style="color: #6052cf;">if</span> x <span style="color: #202020;">&lt;</span> pivot<span style="color: #008858;">]</span>
+    <span style="color: #1f77bb;">hi</span> <span style="color: #202020;">=</span> <span style="color: #008858;">[</span>x <span style="color: #6052cf;">for</span> x <span style="color: #6052cf;">in</span> rest <span style="color: #6052cf;">if</span> x <span style="color: #202020;">&gt;=</span> pivot<span style="color: #008858;">]</span>
+    <span style="color: #6052cf;">return</span> quicksort<span style="color: #008858;">(</span>lo<span style="color: #008858;">)</span> <span style="color: #202020;">+</span> <span style="color: #008858;">[</span>pivot<span style="color: #008858;">]</span> <span style="color: #202020;">+</span> quicksort<span style="color: #008858;">(</span>hi<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<div id="treesitter_ast_quicksort" class="plotly-plot"></div>
+
+<p>
+There are two things worth noticing as you play with this tree.  First, each <code>list_comprehension</code> is a <i>single expression node</i> that contains an entire clause structure (a <code>for_in_clause</code> and an <code>if_clause</code>).  In this way, the editor's request to "select the whole comprehension" is one node-hop, rather than a text scan for matching brackets.  Second, notice the tree got <i>wider</i> but not much deeper than <code>fib</code>'s.  Expression-heavy Python fans out horizontally.
+</p>
+</div>
+</div>
+<div id="outline-container-zooming-out-a-whole-module" class="outline-4">
+<h4 id="zooming-out-a-whole-module"><span class="section-number-4">4.1.3.</span> Zooming Out: a Whole Module</h4>
+<div class="outline-text-4" id="text-zooming-out-a-whole-module">
+<p>
+Here's the typical form of an entire (albeit short) module in Python.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">import</span> math
+<span style="color: #6052cf;">from</span> dataclasses <span style="color: #6052cf;">import</span> dataclass
+
+
+<span style="color: #008858;">@dataclass</span>
+<span style="color: #6052cf;">class</span> <span style="color: #008858;">Point</span>:
+    <span style="color: #7fff7fff7fff;">"""A point in the plane."""</span>
+
+    x: <span style="color: #ba35af;">float</span>
+    y: <span style="color: #ba35af;">float</span>
+
+    <span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">distance_to</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span>, other<span style="color: #008858;">)</span>:
+        <span style="color: #6052cf;">return</span> math.hypot<span style="color: #008858;">(</span><span style="color: #6052cf;">self</span>.x <span style="color: #202020;">-</span> other.x, <span style="color: #6052cf;">self</span>.y <span style="color: #202020;">-</span> other.y<span style="color: #008858;">)</span>
+
+
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">centroid</span><span style="color: #008858;">(</span>points<span style="color: #008858;">)</span>:
+    <span style="color: #1f77bb;">n</span> <span style="color: #202020;">=</span> <span style="color: #ba35af;">len</span><span style="color: #008858;">(</span>points<span style="color: #008858;">)</span>
+    <span style="color: #6052cf;">return</span> Point<span style="color: #008858;">(</span>
+        <span style="color: #ba35af;">sum</span><span style="color: #4f54aa;">(</span>p.x <span style="color: #6052cf;">for</span> p <span style="color: #6052cf;">in</span> points<span style="color: #4f54aa;">)</span> <span style="color: #202020;">/</span> n,
+        <span style="color: #ba35af;">sum</span><span style="color: #4f54aa;">(</span>p.y <span style="color: #6052cf;">for</span> p <span style="color: #6052cf;">in</span> points<span style="color: #4f54aa;">)</span> <span style="color: #202020;">/</span> n,
+    <span style="color: #008858;">)</span>
+
+
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">nearest</span><span style="color: #008858;">(</span>points, target<span style="color: #008858;">)</span>:
+    <span style="color: #6052cf;">return</span> <span style="color: #ba35af;">min</span><span style="color: #008858;">(</span>points, key<span style="color: #202020;">=</span>target.distance_to<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<div id="treesitter_ast_module" class="plotly-plot"></div>
+
+<p>
+Look at the second row and you will see <code>import_statement</code>, <code>import_from_statement</code>, <code>decorated_definition</code>, <code>function_definition</code>, <code>function_definition</code>.  That row <i>is</i> your file outline, and it's what Emacs tools like <code>imenu</code>, <code>which-function-mode</code>, and code folding query from the tree.  Every structural feature your editor offers over this file starts from some node in this picture.  When your editor "expands the selection to the enclosing expression", it is literally walking one row up this diagram.
+</p>
+
+<p>
+This brings us to the tools that do exactly that.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-what-emacs-does-with-the-tree" class="outline-3">
+<h3 id="what-emacs-does-with-the-tree"><span class="section-number-3">4.2.</span> What Emacs Does with the Tree&#xa0;&#xa0;&#xa0;<span class="tag"><span class="fontlock">fontlock</span>&#xa0;<span class="navigation">navigation</span></span></h3>
+<div class="outline-text-3" id="text-what-emacs-does-with-the-tree">
+<p>
+With a live tree in hand, the classic per-language hacks become generic one-liners over nodes:
+</p>
+
+<ul class="org-ul">
+<li><b>Highlighting</b> (<code>font-lock</code>) becomes precise.  Regexes were always fine when the answer sits inside the match (<code>def foo</code> is a definition, the <code>def</code> is right there), but they fail when it doesn't.  Highlighting the <i>uses</i> of a parameter inside a function body, or distinguishing a C declaration from a call, requires structure and scope, and matching nested structure is provably beyond regular expressions.  Classic highlighters approximated this detection with stacks of context rules, but with a tree, those distinctions are just <i>node types</i>.</li>
+<li><b>Navigation and selection by type</b>: you can easily jump to the enclosing function, next class, or previous statement, because the tree knows the exact bounds of everything, whether you're reading finished code or still typing it out.</li>
+<li><b>Indentation, folding, <code>imenu</code></b> all subsist on the same structure, the syntax tree.</li>
+</ul>
+
+<p>
+The showcase for navigation is Mickey Petersen's <a href="https://github.com/mickeynp/combobulate">Combobulate</a>, built on Emacs's built-in <code>treesit</code> library.  It gives you <i>structural</i> editing across Python, TypeScript, Go, YAML, and more.  It ships with commands for expanding the selection node-by-node, dragging whole siblings up and down, hopping between parameters or list elements, placing cursors on every matching node, and many more.  It also has wonderfully guiding transient menus, making Combobulate a phenomenal way to learn a language's structure too.
+</p>
+
+<div class="figure">
+  <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; align-items: start;">
+    <div>
+      <img src="https://www.chiply.dev/images/combobulate-expand-region.gif" alt="Combobulate: expand the selection node-by-node" style="width: 100%;" loading="lazy">
+      <p style="text-align: center; font-size: 0.85em; opacity: 0.75; margin: 4px 0 0;">Expand the selection node-by-node — one row up the icicle charts above</p>
+    </div>
+    <div>
+      <img src="https://www.chiply.dev/images/combobulate-sibling-nav-jsx.gif" alt="Combobulate: navigate between sibling nodes in JSX" style="width: 100%;" loading="lazy">
+      <p style="text-align: center; font-size: 0.85em; opacity: 0.75; margin: 4px 0 0;">Hop between sibling nodes (here in JSX)</p>
+    </div>
+    <div>
+      <img src="https://www.chiply.dev/images/combobulate-drag-complex.gif" alt="Combobulate: drag whole sibling nodes up and down" style="width: 100%;" loading="lazy">
+      <p style="text-align: center; font-size: 0.85em; opacity: 0.75; margin: 4px 0 0;">Drag whole siblings up and down</p>
+    </div>
+    <div>
+      <img src="https://www.chiply.dev/images/combobulate-clone-dwim.gif" alt="Combobulate: clone the node at point" style="width: 100%;" loading="lazy">
+      <p style="text-align: center; font-size: 0.85em; opacity: 0.75; margin: 4px 0 0;">Clone the node at point</p>
+    </div>
+    <div>
+      <img src="https://www.chiply.dev/images/combobulate-mc-edit-1.gif" alt="Combobulate: place cursors on every matching node" style="width: 100%;" loading="lazy">
+      <p style="text-align: center; font-size: 0.85em; opacity: 0.75; margin: 4px 0 0;">Place cursors on every matching node</p>
+    </div>
+    <div>
+      <img src="https://www.chiply.dev/images/combobulate-splicing.gif" alt="Combobulate: splice a node up into its parent" style="width: 100%;" loading="lazy">
+      <p style="text-align: center; font-size: 0.85em; opacity: 0.75; margin: 4px 0 0;">Splice a node up into its parent</p>
+    </div>
+  </div>
+  <p><span class="figure-number">Figure 2: </span>Combobulate in action (gifs from <a href="https://github.com/mickeynp/combobulate">the Combobulate repo</a>).  Click any gif for a full-screen view.</p>
+</div>
+</div>
+</div>
+</div>
+<div id="outline-container-lsp-renting-a-compilers-brain" class="outline-2">
+<h2 id="lsp-renting-a-compilers-brain"><span class="section-number-2">5.</span> LSP: Tapping a Compiler's Brain&#xa0;&#xa0;&#xa0;<span class="tag"><span class="lsp">lsp</span>&#xa0;<span class="architecture">architecture</span></span></h2>
+<div class="outline-text-2" id="text-lsp-renting-a-compilers-brain">
+<p>
+Tree-sitter knows your file's structure, but it doesn't know your <i>project</i>.  "Where is this function defined?", "where is it called?", "what's this variable's type?".  Answering those questions requires language analysis, the front half of a compiler (front half meaning the parsing, name resolution, and type checking, without the code generation).
+</p>
+
+<p>
+The <a href="https://microsoft.github.io/language-server-protocol/">Language Server Protocol</a>, published by Microsoft in 2016 for VS Code, solves this with the same M+N trick, outside of the editor.  The language and project intelligence lives in a standalone <i>server</i> process (<code>pyright</code>, <code>rust-analyzer</code>, <code>clangd</code>, <code>gopls</code>, &#x2026;), and the editor talks to it over JSON-RPC.  Your editor is a <i>client</i> of the <i>language server</i>.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-mermaid"><span style="color: #6052cf;">sequenceDiagram</span>
+    <span style="color: #065fff;">participant</span> E as Emacs <span style="color: #008858;">(</span>eglot<span style="color: #008858;">)</span>
+    <span style="color: #065fff;">participant</span> S as Language server <span style="color: #008858;">(</span>e.g. pyright<span style="color: #008858;">)</span>
+    E<span style="color: #cf25aa;">-&gt;&gt;</span>S: <span style="color: #4250ef;">initialize </span><span style="color: #008858;">(</span><span style="color: #4250ef;">what can you do?</span><span style="color: #008858;">)</span>
+    S<span style="color: #cf25aa;">--&gt;&gt;</span>E: <span style="color: #4250ef;">capabilities </span><span style="color: #008858;">(</span><span style="color: #4250ef;">completion, definitions, rename, ...</span><span style="color: #008858;">)</span>
+    E<span style="color: #cf25aa;">-&gt;&gt;</span>S: <span style="color: #4250ef;">textDocument/didChange </span><span style="color: #008858;">(</span><span style="color: #4250ef;">user typed something</span><span style="color: #008858;">)</span>
+    S<span style="color: #cf25aa;">--&gt;&gt;</span>E: <span style="color: #4250ef;">textDocument/publishDiagnostics </span><span style="color: #008858;">(</span><span style="color: #4250ef;">line 12: type error</span><span style="color: #008858;">)</span>
+    E<span style="color: #cf25aa;">-&gt;&gt;</span>S: <span style="color: #4250ef;">textDocument/definition </span><span style="color: #008858;">(</span><span style="color: #4250ef;">M-. on a symbol</span><span style="color: #008858;">)</span>
+    S<span style="color: #cf25aa;">--&gt;&gt;</span>E: <span style="color: #4250ef;">Location </span><span style="color: #008858;">(</span><span style="color: #4250ef;">utils.py, line 48</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+Any editor that can speak this protocol (the Language Server <i>Protocol</i>) is provided with completion, go-to-definition, find-references, rename, hover documentation, and on-the-fly diagnostics for <i>every</i> language that has a server.  Because the language servers follow a protocol, integrating these intelligence features across languages is easy.  The server is usually written by the people who know the language best, often the compiler team itself.
+</p>
+</div>
+<div id="outline-container-eglot-lsp-the-emacs-way" class="outline-3">
+<h3 id="eglot-lsp-the-emacs-way"><span class="section-number-3">5.1.</span> Eglot: LSP, the Emacs way&#xa0;&#xa0;&#xa0;<span class="tag"><span class="eglot">eglot</span>&#xa0;<span class="builtins">builtins</span></span></h3>
+<div class="outline-text-3" id="text-eglot-lsp-the-emacs-way">
+<p>
+Emacs's built-in client is João Távora's Eglot ("Emacs polyGLOT", started in 2018).  What makes Eglot special is how it uses Emacs machinery that has already existed for decades to integrate with these language servers.
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">LSP capability</th>
+<th scope="col" class="org-left">Served via</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">Go to definition</td>
+<td class="org-left"><code>xref</code></td>
+</tr>
+
+<tr>
+<td class="org-left">Hover docs</td>
+<td class="org-left"><code>eldoc</code></td>
+</tr>
+
+<tr>
+<td class="org-left">Diagnostics</td>
+<td class="org-left"><code>flymake</code></td>
+</tr>
+
+<tr>
+<td class="org-left">Completion</td>
+<td class="org-left"><code>completion-at-point</code></td>
+</tr>
+
+<tr>
+<td class="org-left">Symbol outline</td>
+<td class="org-left"><code>imenu</code></td>
+</tr>
+
+<tr>
+<td class="org-left">Project boundaries</td>
+<td class="org-left"><code>project.el</code></td>
+</tr>
+</tbody>
+</table>
+
+<p>
+<code>M-x eglot</code> in a programming buffer is genuinely all it takes to start using a language server, and these Emacs tools you've probably already used will work, but with richer information provided by the language servers.
+</p>
+
+<p>
+The coolest part of this integration story is that Emacs honored a modern protocol by adopting it, and Eglot honored Emacs by expressing that protocol through Emacs's native idioms.  Adopting the power of LSP didn't mutate Emacs in any significant way.  It just added one package integrating LSPs with the existing Emacs machinery.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-the-road-into-core" class="outline-2">
+<h2 id="the-road-into-core"><span class="section-number-2">6.</span> The Road Into Core&#xa0;&#xa0;&#xa0;<span class="tag"><span class="history">history</span>&#xa0;<span class="upstream">upstream</span></span></h2>
+<div class="outline-text-2" id="text-the-road-into-core">
+<p>
+Both tree-sitter and LSP support followed a similar path into Emacs, where external experimentation proved the concept and value, and then the core maintainers did the hard work of making it native.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-mermaid">timeline
+    1998 : <span style="color: #4250ef;">Wagner's Berkeley dissertation works out incremental parsing for editors</span>
+    2013<span style="color: #cf25aa;">-</span>2017 : <span style="color: #4250ef;">Max Brunsfeld develops tree-sitter at GitHub for Atom</span>
+              : <span style="color: #4250ef;">Microsoft publishes LSP </span><span style="color: #008858;">(</span><span style="color: #4250ef;">2016</span><span style="color: #008858;">)</span><span style="color: #4250ef;"> &#8212; lsp-mode brings it to Emacs </span><span style="color: #008858;">(</span><span style="color: #4250ef;">2017</span><span style="color: #008858;">)</span>
+    2018<span style="color: #cf25aa;">-</span>2020 : <span style="color: #4250ef;">Eglot appears as an external package </span><span style="color: #008858;">(</span><span style="color: #4250ef;">Jo&#227;o T&#225;vora</span><span style="color: #008858;">)</span>
+              : <span style="color: #4250ef;">elisp-tree-sitter binds tree-sitter to Emacs via dynamic modules </span><span style="color: #008858;">(</span><span style="color: #4250ef;">Tu&#7845;n-Anh Nguy&#7877;n</span><span style="color: #008858;">)</span>
+    2022 : <span style="color: #4250ef;">October &#8212; Eglot merged into Emacs core</span>
+         : <span style="color: #4250ef;">November &#8212; Yuan Fu's native tree-sitter integration </span><span style="color: #008858;">(</span><span style="color: #4250ef;">treesit.el</span><span style="color: #008858;">)</span><span style="color: #4250ef;"> merged</span>
+    2023 : <span style="color: #4250ef;">July &#8212; Emacs 29.1 ships both, plus python-ts-mode, c-ts-mode, and friends</span>
+</pre>
+</div>
+
+<p>
+Tree-sitter merged in November 2022, weeks after Eglot's October merge, and Emacs 29.1 (July 2023) shipped them together with a family of <code>*-ts-modes</code> and <code>M-x treesit-install-language-grammar</code>.  Emacs 29.1 was a landmark release because it delivered modern, language-agnostic syntax highlighting <i>and</i> code semantics in one fell swoop.
+</p>
+</div>
+</div>
+<div id="outline-container-try-it" class="outline-2">
+<h2 id="try-it"><span class="section-number-2">7.</span> Try It&#xa0;&#xa0;&#xa0;<span class="tag"><span class="handson">handson</span></span></h2>
+<div class="outline-text-2" id="text-try-it">
+<p>
+On Emacs 29 or later, no packages required:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-bash">;; fetch + compile the grammar
+M-x treesit-install-language-grammar RET python RET
+;; tree-sitter highlighting
+M-x python-ts-mode
+;; watch the live parse tree
+M-x treesit-explore-mode
+;; connect to a language server
+M-x eglot
+</pre>
+</div>
+
+<p>
+(For <code>eglot</code> you'll need a server on your <code>PATH</code>, e.g. <code>pip install pyright</code>.  To make the <code>ts</code> modes the default, see <code>major-mode-remap-alist</code>.)
+</p>
+
+<p>
+<code>treesit-install-language-grammar</code> clones a grammar repository and compiles it for you.  If the language isn't already listed in <code>treesit-language-source-alist</code>, Emacs prompts for the repository and pre-fills the canonical guess, <code>https://github.com/tree-sitter/tree-sitter-&lt;language&gt;</code>.  For anything more exotic, pick a repository from <a href="https://github.com/tree-sitter/tree-sitter/wiki/List-of-parsers">the community's list of parsers</a>.
+</p>
+</div>
+</div>

@@ -1,0 +1,227 @@
+
+
+<div id="outline-container-tldr" class="outline-2">
+<h2 id="tldr"><span class="section-number-2">1.</span> TLDR</h2>
+<div class="outline-text-2" id="text-tldr">
+<p>
+Emacs can draw line-level indicators in the built-in <i>fringe</i> and <i>margin</i>, the thin gutters beside the buffer text.  The fringe gives you a single monochrome mark per side, and the margin can technically hold more, but getting several <i>independent</i> sources to share one line cleanly is surprisingly hard to pull off in the plain text rendering that the margin uses out-of-the-box.
+</p>
+
+<p>
+<code>svg-margin</code> (code on <a href="https://github.com/chiply/svg-margin">GitHub</a>) fixes this by rendering indicators as SVG in the window <i>margins</i>, so any number of independent "providers" present text, icon glyphs, and clickable markers side by side on one line.  Like <a href="https://www.chiply.dev/post-svg-line">my <code>svg-line</code> package</a>, it overlays SVGs onto built-in UI components (the margin in this case) by leveraging Emacs's built-in SVG support.  <a href="https://github.com/chiply/.zetta.d/blob/main/modules/ui/svg-margin.el">My personal config</a> channels many sources to it, including VC, <code>flycheck</code>, evil marks, Org elements, whitespace indicators, and live symbol occurrences.
+</p>
+
+
+<div id="org21ddfc8" class="figure">
+<p><img src="https://www.chiply.dev/images/svg-margin-annotated.png" alt="svg-margin-annotated.png" />
+</p>
+<p><span class="figure-number">Figure 1: </span>See <code>svg-margin</code> in action (to the left of the grey <code>fringe</code>).  Note the lines where there are multiple indicators.  On line 38, we have an evil mark (<code>m</code>), a symbol-overlay indicator (<code>{}</code>), and <code>git-gutter</code>.  I'm also using the right margin to display a white-space indicator.  The margin grows and shrinks to accommodate an arbitrary number of indicators.</p>
+</div>
+</div>
+</div>
+<div id="outline-container-about" class="outline-2">
+<h2 id="about"><span class="section-number-2">2.</span> About</h2>
+<div class="outline-text-2" id="text-about">
+<p>
+I lean on the fringe and margin heavily because I'm a HUD maximalist, and scanning a buffer's gutter at a glance is almost always faster than parsing the same data out of the buffer's text.
+</p>
+
+<p>
+To satisfy my greed for HUD, I yearned for a flexible <b>gutter</b> where any number of <i>independent</i> (that's a key word, remember it) indicator sources can coexist without competition on a given line, and without me having to allocate them to predetermined slots.  I want an API that's like "here's a gutter, any package can push pretty indicators to it".
+</p>
+
+<p>
+Emacs's fringe can't give me that because it's one monochrome bitmap per side.  It's charming in its ugliness, and very useful (arguably necessary) for things like line wrap indicators.  It's the Quasimodo of Emacs's UI components: rough around the edges, naive, and loyal.
+</p>
+
+<p>
+Emacs's margin is the Esmeralda to the fringe's Quasimodo, and provides a much better stage for the decoupled-indicator-provider vibe I'm going for, mainly because it supports multiple indicators on a given line.  But it falls ever so short of my requirements because it lacks a way to <i>compose</i> multiple indicators together.
+</p>
+
+<p>
+The <b>main contribution</b> of <code>svg-margin</code> is exactly that missing <i>compositor</i>.  It lets you push however many indicators you want into a given margin line, with graceful resizing (over the built-in truncation), and with position priority (for example, so that git-gutter information always renders closest to the buffer's text).
+</p>
+
+<p>
+To address an anticipated question: Why use SVG when you can use a compositor like the one defined in <code>svg-margin</code> with the built-in margin?  Basically, it works, but it's very difficult to get the built-in margin's text rendering to play nice with pretty glyphs in the multiple-indicator-per-line scenario.  As optional reading, you can read more about why in the <a href="https://www.chiply.dev/#why-an-image"><i>Why an image, not text</i></a> section below.
+</p>
+</div>
+</div>
+<div id="outline-container--svg-margin--s-features" class="outline-2">
+<h2 id="-svg-margin--s-features"><span class="section-number-2">3.</span> <code>svg-margin</code>'s Features</h2>
+<div class="outline-text-2" id="text--svg-margin--s-features">
+<ul class="org-ul">
+<li><b>Multi-column packing</b>: several indicators stack side by side on one line, in both margins; the margin grows and shrinks to fit, with no upper bound on the number of indicators per side.</li>
+<li><b>Decoupled providers</b>: a provider of indicators is a simple function of the buffer returning a list of indicators, so independent packages coexist without conflict.</li>
+<li><b>Rich indicator style</b>: built-in shapes (dot, ring, bar, box, triangle), centred text, <a href="https://www.nerdfonts.com/#home">Nerd Font</a> icon glyphs, or a custom <code>:draw</code> function can all be used to render indicators in the margin.</li>
+<li><b>Clickable anything</b>: any indicator can carry a left-click action, a right-click menu, and hover help with a highlight.</li>
+<li><b>No jitter on buffer switch, text-scale aware</b>: margin widths are buffer-local and indicators resize with <code>text-scale</code>.  This avoids jitter when switching buffers and ugly or truncated repaints, respectively.</li>
+</ul>
+</div>
+</div>
+<div id="outline-container-configuration" class="outline-2">
+<h2 id="configuration"><span class="section-number-2">4.</span> Configuration</h2>
+<div class="outline-text-2" id="text-configuration">
+<p>
+A <i>provider</i> is a function of the buffer that returns a list of <i>indicator plists</i>.  As shown below, you simply define the provider, register it with <code>svg-margin-register-provider</code> and then enable <code>svg-margin-mode</code> (or <code>global-svg-margin-mode</code>).
+</p>
+</div>
+<div id="outline-container-a-simple-provider" class="outline-3">
+<h3 id="a-simple-provider"><span class="section-number-3">4.1.</span> A simple provider</h3>
+<div class="outline-text-3" id="text-a-simple-provider">
+<p>
+This example puts a red dot beside every line containing the string <code>TODO</code>:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span>svg-margin-register-provider 'todo
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #ba35af;">(</span>_buffer<span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span><span style="color: #6052cf;">let</span> <span style="color: #1f77bb;">(</span>out<span style="color: #1f77bb;">)</span> <span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">out is shorthand for '</span><span style="color: #065fff;">output</span><span style="color: #7fff7fff7fff;">'
+</span>      <span style="color: #1f77bb;">(</span><span style="color: #6052cf;">save-excursion</span>
+        <span style="color: #b65050;">(</span>goto-char <span style="color: #4250ef;">(</span>point-min<span style="color: #4250ef;">)</span><span style="color: #b65050;">)</span>
+        <span style="color: #b65050;">(</span><span style="color: #6052cf;">while</span> <span style="color: #4250ef;">(</span>re-search-forward <span style="color: #4250ef;">"\\_&lt;TODO\\_&gt;"</span> nil t<span style="color: #4250ef;">)</span>
+          <span style="color: #4250ef;">(</span><span style="color: #6052cf;">push</span> <span style="color: #008858;">(</span>list <span style="color: #ba35af;">:line</span> <span style="color: #6052cf;">(</span>line-number-at-pos<span style="color: #6052cf;">)</span> <span style="color: #ba35af;">:shape</span> 'dot <span style="color: #ba35af;">:color</span> <span style="color: #4250ef;">"</span><span style="color: #ffffff; background-color: #cc3333;">#cc3333</span><span style="color: #4250ef;">"</span><span style="color: #008858;">)</span>
+                out<span style="color: #4250ef;">)</span><span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span>
+      out<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span>svg-margin-mode 1<span style="color: #008858;">)</span>            <span style="color: #a65f6a;">; </span><span style="color: #7fff7fff7fff;">or (global-svg-margin-mode 1)</span>
+</pre>
+</div>
+
+<p>
+The provider (that <code>lambda</code>) returns a <i>list of indicator plists</i>, each with a position (<code>:line</code> or <code>:pos</code>), a <code>:shape</code>, and a <code>:color</code>.  <code>svg-margin-mode</code> enables the gutter in this buffer.
+</p>
+</div>
+</div>
+<div id="outline-container-decoupled-providers" class="outline-3">
+<h3 id="decoupled-providers"><span class="section-number-3">4.2.</span> Decoupled providers</h3>
+<div class="outline-text-3" id="text-decoupled-providers">
+<p>
+The real point of providers in <code>svg-margin</code> is that they are <i>decoupled</i> (or <i>independent</i>).  In this example, three separate ones (a VC bar, a lint icon, and an evil-style mark) are registered.  Two of them happen to target the <i>same line</i>, and <code>svg-margin</code> gracefully handles packing them into adjacent columns within the margin:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">A VC provider: a coloured bar.  Highest priority, so it sits nearest the text.
+</span><span style="color: #008858;">(</span>svg-margin-register-provider 'vc
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #ba35af;">(</span>_buffer<span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span>list <span style="color: #1f77bb;">(</span>list <span style="color: #ba35af;">:line</span> 10 <span style="color: #ba35af;">:shape</span> 'bar <span style="color: #ba35af;">:color</span> <span style="color: #4250ef;">"</span><span style="color: #000000; background-color: #8fb39a;">#8fb39a</span><span style="color: #4250ef;">"</span> <span style="color: #ba35af;">:help</span> <span style="color: #4250ef;">"added"</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #ba35af;">:side</span> 'right <span style="color: #ba35af;">:priority</span> 9<span style="color: #008858;">)</span>
+
+<span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">An independent lint provider.  It knows nothing about 'vc, but because it
+</span><span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">emits an indicator for the same line, svg-margin packs it into the next
+</span><span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">column over.  This one is a clickable icon with an action and a menu.
+</span><span style="color: #008858;">(</span>svg-margin-register-provider 'lint
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #ba35af;">(</span>_buffer<span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span>list <span style="color: #1f77bb;">(</span>list <span style="color: #ba35af;">:line</span> 10
+                <span style="color: #ba35af;">:text</span> <span style="color: #b65050;">(</span>nerd-icons-codicon <span style="color: #4250ef;">"nf-cod-bug"</span><span style="color: #b65050;">)</span> <span style="color: #ba35af;">:font</span> <span style="color: #4250ef;">"Symbols Nerd Font Mono"</span>
+                <span style="color: #ba35af;">:color</span> <span style="color: #4250ef;">"</span><span style="color: #000000; background-color: #cf9999;">#cf9999</span><span style="color: #4250ef;">"</span>
+                <span style="color: #ba35af;">:help</span> <span style="color: #4250ef;">"syntax error"</span>
+                <span style="color: #ba35af;">:action</span> #'flycheck-list-errors <span style="color: #ba35af;">:action-help</span> <span style="color: #4250ef;">"list errors"</span>
+                <span style="color: #ba35af;">:menu</span> '<span style="color: #b65050;">(</span><span style="color: #4250ef;">(</span><span style="color: #4250ef;">"Next error"</span> . flycheck-next-error<span style="color: #4250ef;">)</span>
+                        <span style="color: #4250ef;">(</span><span style="color: #4250ef;">"Explain"</span>    . flycheck-explain-error-at-point<span style="color: #4250ef;">)</span><span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #ba35af;">:side</span> 'right <span style="color: #ba35af;">:priority</span> 5<span style="color: #008858;">)</span>
+
+<span style="color: #a65f6a;">;; </span><span style="color: #7fff7fff7fff;">A third provider, on the LEFT margin: a letter mark coloured by a face.
+</span><span style="color: #008858;">(</span>svg-margin-register-provider 'marks
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #ba35af;">(</span>_buffer<span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span>list <span style="color: #1f77bb;">(</span>list <span style="color: #ba35af;">:line</span> 25 <span style="color: #ba35af;">:text</span> <span style="color: #4250ef;">"a"</span> <span style="color: #ba35af;">:face</span> 'warning<span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #ba35af;">:side</span> 'left<span style="color: #008858;">)</span>
+
+<span style="color: #008858;">(</span>global-svg-margin-mode 1<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<ul class="org-ul">
+<li>The key take-away here is that <i>three independent providers</i> (<code>vc</code>, <code>lint</code>, and <code>marks</code>) never reference each other.  <code>vc</code> and <code>lint</code> both emit for line 10, so <code>svg-margin</code> packs them into adjacent columns of one image, ordered by <code>:priority</code> (<code>vc</code> with priority <code>9</code> is rendered nearest the text, and <code>lint</code> with priority <code>5</code> is rendered next outward).</li>
+<li><code>:side</code> / <code>:priority</code> passed to <code>register-provider</code> are <i>defaults</i>: they add these keys for any indicator that doesn't set them.</li>
+<li><code>:text</code> + <code>:font</code>: a string drawn centred.  Note that when you use a Nerd Font, the text can be a glyph.  <code>:face</code> uses a face's foreground instead of a literal <code>:color</code>.</li>
+<li>The <code>:action</code> (left-click action) / <code>:action-help</code> (hover-over) / <code>:menu</code> (right-click context menu) keys turn an indicator into a button.</li>
+</ul>
+</div>
+</div>
+<div id="outline-container-reclaiming-the-fringe" class="outline-3">
+<h3 id="reclaiming-the-fringe"><span class="section-number-3">4.3.</span> Reclaiming the fringe</h3>
+<div class="outline-text-3" id="text-reclaiming-the-fringe">
+<p>
+Because a provider just reads data, you can move what a package draws in the <i>fringe</i> into the margin (with <a href="https://www.chiply.dev/#caveat-line-wrap">one practical exception</a>).  For example, here are evil's marks, which display in the fringe by default, mirrored into the left margin:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><span style="color: #008858;">(</span><span style="color: #6052cf;">setq</span> svg-margin-disable-fringe 'left<span style="color: #008858;">)</span>   <span style="color: #a65f6a;">; </span><span style="color: #7fff7fff7fff;">reclaim the left fringe
+</span>
+<span style="color: #008858;">(</span>svg-margin-register-provider 'evil-marks
+  <span style="color: #4f54aa;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #ba35af;">(</span>buffer<span style="color: #ba35af;">)</span>
+    <span style="color: #ba35af;">(</span><span style="color: #6052cf;">with-current-buffer</span> buffer
+      <span style="color: #1f77bb;">(</span><span style="color: #6052cf;">cl-loop</span> for <span style="color: #b65050;">(</span>ch . m<span style="color: #b65050;">)</span> in <span style="color: #b65050;">(</span><span style="color: #6052cf;">bound-and-true-p</span> evil-markers-alist<span style="color: #b65050;">)</span>
+               when <span style="color: #b65050;">(</span>markerp m<span style="color: #b65050;">)</span>
+               collect <span style="color: #b65050;">(</span>list <span style="color: #ba35af;">:pos</span> <span style="color: #4250ef;">(</span>marker-position m<span style="color: #4250ef;">)</span>
+                             <span style="color: #ba35af;">:text</span> <span style="color: #4250ef;">(</span>char-to-string ch<span style="color: #4250ef;">)</span>
+                             <span style="color: #ba35af;">:face</span> 'font-lock-keyword-face<span style="color: #b65050;">)</span><span style="color: #1f77bb;">)</span><span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span>
+  <span style="color: #ba35af;">:side</span> 'left<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+The provider reads <code>evil-markers-alist</code> and renders each mark's letter at its position.  
+</p>
+
+<p>
+<code>svg-margin-disable-fringe</code> tells svg-margin to collapse the named fringe (<code>left</code>, <code>right</code>, or <code>both</code>) to zero on each render, so the margin effectively reclaims the evil marks from the fringe's space.  This is also how my config moves <code>git-gutter</code>, <code>flycheck</code>, and evil marks off the fringe into the better gutter provided by <code>svg-margin</code>.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-why-an-image" class="outline-2">
+<h2 id="why-an-image"><span class="section-number-2">5.</span> Why an image, not text</h2>
+<div class="outline-text-2" id="text-why-an-image">
+<p>
+This is optional reading for those curious as to why SVG is justified in this case.
+</p>
+
+<p>
+Packing several <i>independent</i> indicators into one built-in margin line has two challenges, one compositional (already solved by the compositor), and the other graphical.
+</p>
+
+<p>
+With the built-in margin displaying multiple indicators per line, I found that pixel-exact layout in text is a losing game.  In the built-in margin, indicators are laid out as characters.  The margin is reserved in whole <i>character columns</i>, but text glyph advances (e.g. for Nerd Font icons) don't divide evenly into them, and I found that this became worse at fractional <code>text-scale</code>.  The challenges that arose for me from this char advance inconsistency:
+</p>
+
+<ul class="org-ul">
+<li><b>Text clipping</b>: the rendered content runs slightly past the reserved width and the outermost marker is cut off at the margin's edge.</li>
+<li><b>Horizontal jitter</b>: glyph advances vary, so when one indicator appears or disappears, its neighbours shift by a sub-pixel.</li>
+<li><b>Line-height growth</b>: Nerd-Font icons often raster taller than the text line and stretch it, and trying to trim their height to fit shrinks their <i>character advance</i> below a character, which reintroduces the jitter issue.</li>
+</ul>
+
+<p>
+I'm sure it was possible to get around this, but I had to add enough code to account for these issues that the simple compositor-only implementation quickly outgrew the compositor-plus-SVG implementation.
+</p>
+
+<p>
+The reason SVGs are easier to work with is that an image has an exact, author-controlled pixel width.  I found there were no issues handling character advances, no clipping, no jitter, no line-height problems, and that the SVG-based approach worked at any text-scale.
+</p>
+</div>
+</div>
+<div id="outline-container-caveat-line-wrap" class="outline-2">
+<h2 id="caveat-line-wrap"><span class="section-number-2">6.</span> Caveat: line-wrap indicators stay in the fringe</h2>
+<div class="outline-text-2" id="text-caveat-line-wrap">
+<p>
+One thing you <i>can't</i> pull into the margin is the line-wrap (continuation) and visual-line arrows.  I tried this for a while, and to my surprise, I couldn't get it to work.
+</p>
+
+<p>
+The reason is that those arrows are drawn by Emacs's redisplay engine <i>per screen row</i> as it lays the buffer out.  When a long line spans several screen rows, each wrapped row gets one line-wrap indicator.  Margin content, by contrast, is anchored to a buffer <i>position</i>, and renders on the single screen row that <i>contains</i> that position.
+</p>
+
+<p>
+The points where a line wraps are not buffer positions, and I found that they're actually decided at display time from the window's width and font.  So with the margin, there is nothing to anchor a marker to on the second visual row, short of recomputing the line-breaking yourself (reimplementing part of redisplay), which I don't think is worth the squeeze.  After all, the fringe already does this well.
+</p>
+</div>
+</div>
+<div id="outline-container-acknowledgement" class="outline-2">
+<h2 id="acknowledgement"><span class="section-number-2">7.</span> Note on Inspiration</h2>
+<div class="outline-text-2" id="text-acknowledgement">
+<p>
+<code>svg-margin</code> is the gutter sibling of <a href="https://github.com/chiply/svg-line"><code>svg-line</code></a>.  Both grew out of the same realization that Emacs's native SVG support, which <a href="https://github.com/rougier">Nicolas Rougier</a>'s explorations showed could stand in for so much of the display engine, applies just as well to the <i>margins</i> as to the status bars.  Where <code>svg-line</code> rebuilt the <code>*-lines</code>, <code>svg-margin</code> rebuilds the gutter.
+</p>
+</div>
+</div>

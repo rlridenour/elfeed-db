@@ -1,0 +1,1663 @@
+
+
+<div id="outline-container-about" class="outline-2">
+<h2 id="about"><span class="section-number-2">1.</span> About&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="completion">completion</span>&#xa0;<span class="modularity">modularity</span></span></h2>
+<div class="outline-text-2" id="text-about">
+
+<div id="org605705d" class="figure">
+<p><img src="https://www.chiply.dev/images/vompeccc-banner.jpeg" alt="vompeccc-banner.jpeg" />
+</p>
+<p><span class="figure-number">Figure 1: </span>JPEG produced with <a href="https://openai.com/dall-e-3">DALL-E 3</a></p>
+</div>
+
+<p>
+Completion is not a feature or UI, but instead it is a <i>system</i> composed of at least half a dozen orthogonal concerns that most users never think about separately.  The <a href="https://www.chiply.dev/post-icr-primer">previous post in this series</a> argued that Emacs uniquely exposes completion as a programmable <i>substrate</i> rather than a sealed UI, and that this substrate is what makes <a href="https://www.chiply.dev/post-icr-primer#what-is-incremental-completing-read-">Incremental Completing Read (ICR)</a> viable as a primary interaction pattern in Emacs.  This post is about the packages that build on that substrate in practice.
+</p>
+
+<p>
+VOMPECCC is a loose acronym for eight of them that, together, form a complete, modular, Unix-philosophy-aligned completion framework for Emacs: <a href="https://github.com/minad/vertico"><b>V</b>​ertico</a>, <a href="https://github.com/oantolin/orderless"><b>O</b>​rderless</a>, <a href="https://github.com/minad/marginalia"><b>M</b>​arginalia</a>, <a href="https://github.com/radian-software/prescient.el"><b>P</b>​rescient</a>, <a href="https://github.com/oantolin/embark"><b>E</b>​mbark</a>, <a href="https://github.com/minad/consult"><b>C</b>​onsult</a>, <a href="https://github.com/minad/corfu"><b>C</b>​orfu</a>, and <a href="https://github.com/minad/cape"><b>C</b>​ape</a>.  Each package does one thing, and the key attribute of all eight is that they compose through Emacs's standard completion APIs, meaning any subset works without the others.
+</p>
+
+<p>
+I'm writing this post because these packages have recently taken the Emacs community by storm, but I rarely see discussions on how they relate or how they compose together to provide a feature complete ICR system in emacs.  These packages implement concretely what the antecedent post argues in the abstract: completion is a substrate, or set of primitives, on top of which users can build rich interfaces for effortlessly interacting with your machine to do almost <i>anything</i>.
+</p>
+</div>
+</div>
+<div id="outline-container-hidden-complexity" class="outline-2">
+<h2 id="hidden-complexity"><span class="section-number-2">2.</span> The Hidden Complexity of Completion&#xa0;&#xa0;&#xa0;<span class="tag"><span class="complexity">complexity</span>&#xa0;<span class="design">design</span></span></h2>
+<div class="outline-text-2" id="text-hidden-complexity">
+<p>
+Even if you've only used Emacs once, you've likely seen its completion features in action. When you press <code>M-x</code> and start typing, a list appears, you pick something, and it runs.  But beneath that interaction lies a system of surprising depth.  Consider what a fully featured completion experience actually requires:
+</p>
+
+<p>
+<b>Candidate display.</b>  Where do completion candidates appear?  In the minibuffer, vertically?  Horizontally?  In a separate buffer?  In a popup at point?  The display layer determines how you scan and navigate candidates, and of course the optimal display is context dependent.  Switching buffers might want a vertical list; completing a symbol in code might want a popup near the cursor.
+</p>
+
+<p>
+<b>Filtering.</b>  You can also think of this as 'matching': how does your input <b>match</b> against candidates?  Literal prefix matching is the simplest: <code>find-f</code> matches <code>find-file</code>.  But if we want to add some flexibilty (or 'fuzzy matching'), where for examplke <code>ff</code> matches <code>find-file</code>?  What about splitting your input into multiple components and matching all of them in any order?  What about mixing strategies, for example, where one component matches as a regexp, and another matches as an initialism?  Candidate lists can be huge, so we need this set of features as a sort of query language for filtering the candidate list to find what we're looking for.
+</p>
+
+<p>
+<b>Sorting.</b>  Once you have your filtered candidates, in what order do you see them?  Alphabetically?  By string length?  By how recently you selected them?  By frequency of use?  A good sorting strategy means the candidate you want is almost always within the first few results.  A bad one means scrolling every time.
+</p>
+
+<p>
+<b>Annotation.</b>  A bare list of candidate names is often insufficient or unhelpful.  Often, candidates are of a certain 'type' or 'category' and have rich metadata associated with them.  In the <code>M-x</code> example, when selecting a command, you likely want to see its keybinding and docstring.  When selecting a file, you likely want to see its size and modification date.  When selecting a buffer, you want to see its major mode and file path.  Annotations transform a list of strings into a list of <i>informed choices</i>.
+</p>
+
+<p>
+<b>Actions.</b>  Selecting a candidate (and running some default action) is the most common interaction, but not the only one.  In the <code>find-file</code> example, what if you want to <i>delete</i> the file instead of opening it?  In the <code>M-x</code> example, what if you want to <i>describe</i> the function instead of running it?  A completion system without contextual actions forces you out of the flow: complete, exit, invoke a separate command, etc&#x2026;.
+</p>
+
+<p>
+<b>In-buffer completion.</b>  Everything above applies to the minibuffer (the prompt at the bottom of the screen).  But completion also happens <i>inside</i> buffers: symbol completion while writing code, dictionary words while writing prose, file paths while editing configuration.  In-buffer completion has its own display requirements (a popup near the cursor, not the minibuffer) and its own backend requirements (language servers, dynamic abbreviations, file system paths).  A truly complete completion system must handle both contexts well.
+</p>
+
+<blockquote class="pull-quote pull-right">
+<p>
+Completion is not one problem.  It is at least six, and most frameworks pretend otherwise.
+</p>
+</blockquote>
+
+
+<p>
+These six concerns are <i>orthogonal</i>.  The way you display candidates has nothing to do with how you filter them; the way you sort them has nothing to do with what actions you can take, etc&#x2026;.  It's actually a useful thought exercise to go through each of the six concerns and appreciate how each is independent from the others.  A single-package system can deliver an excellent out-of-the-box experience across all of these, and many have (see Ivy and Helm below).  The trade-off is usually that the boundaries between concerns become harder to see, and harder to swap one concern's implementation without disturbing the others.
+</p>
+</div>
+</div>
+<div id="outline-container-monolith-problem" class="outline-2">
+<h2 id="monolith-problem"><span class="section-number-2">3.</span> The Monolith Era: Icicles, Helm, and Ivy&#xa0;&#xa0;&#xa0;<span class="tag"><span class="icicles">icicles</span>&#xa0;<span class="helm">helm</span>&#xa0;<span class="ivy">ivy</span>&#xa0;<span class="legacy">legacy</span></span></h2>
+<div class="outline-text-2" id="text-monolith-problem">
+<p>
+For the better part of a decade, two incredible frameworks dominated Emacs completion: Helm and Ivy.  Both were genuinely transformative, because in my opinion, they proved that Emacs's built-in completion experience was inadequate, and they inspired everything that followed.  But both, in retrospect, made the same architectural trade-off: they bundled every concern into a single package with a single API.  I have used both packages extensively, as both a package author and a consumer.  The benefits were immediate for me, but the costs emerged over time.  Before getting to them, though, the monolith era has a prehistory: years before either framework existed, Icicles had already implemented most of what Helm and Ivy would later be celebrated for.
+</p>
+</div>
+<div id="outline-container-icicles-section" class="outline-3">
+<h3 id="icicles-section"><span class="section-number-3">3.1.</span> Icicles: The First Monolith</h3>
+<div class="outline-text-3" id="text-icicles-section">
+<p>
+Long before Helm, there was Drew Adams's <a href="https://www.emacswiki.org/emacs/Icicles">Icicles</a><sup><a id="fnr.1" class="footref" href="https://www.chiply.dev/#fn.1" role="doc-backlink">1</a></sup>.  The library began as <code>elect-mbuf.el</code>, posted to the <code>info-gnu-emacs</code> mailing list by Hans Koomen in June <i>1989</i>.  Adams maintained it quietly for some fifteen years, then in July 2005, after Lennart Borgman suggested that candidate cycling should track the current minibuffer input rather than the full candidate list, he rewrote it around that idea and renamed it Icicles<sup><a id="fnr.2" class="footref" href="https://www.chiply.dev/#fn.2" role="doc-backlink">2</a></sup>.  Even in its transformed state, that is two years before <code>anything.el</code>, six years before Helm, and a decade before Ivy.
+</p>
+
+<p>
+Although Icicles didn't directly influence what came after it, its feature list is a prophecy of all subsequent completion packages' features.  Apropos completion matched candidates by regexp, anywhere in the string, not just by prefix.  Progressive completion let you narrow with successive patterns, each applied to the results of the last (Orderless's multi-component matching).  Multi-commands let you act on a candidate (or several) without leaving the minibuffer, with alternative actions on a separate key (that's Embark).  You could cycle sort orders mid-completion (that's Prescient), request per-candidate help (that's Marginalia), and even save candidate sets and operate on them with union, intersection, and complement.
+</p>
+
+<p>
+Icicles was <i>not</i> a proprietary-API monolith.  Adams built it as a global minor mode that enhances <code>completing-read</code> itself.  In other words, Icicles anticipated not just the <i>features</i> of the modern stack (VOMPECCC) but its architectural thesis, which is that completion packages should use and enhance the substrate, rather than replace it.
+</p>
+
+<p>
+That being said, the implementation of Icicles looks nothing like VOMPECCC's.  In 2005 Emacs had none of the extension points the substrate offers today (no <code>completion-styles</code>, completion metadata, or <code>completion-at-point-functions</code>), so the only way to enhance <code>completing-read</code> was to <i>redefine</i> it.  The source carries dozens of <code>REPLACE ORIGINAL</code> notices covering <code>completing-read</code>, <code>read-from-minibuffer</code>, <code>read-buffer</code>, <code>display-completion-list</code>, and even <code>shell-command</code>.  Where Helm and Ivy would later bypass the substrate, Icicles transplanted it.  This was a major source of maintainability issues in my opinion, because every Emacs release then became a potential breaking change, and coexistence with any other package that touched the minibuffer was a potential conflict of interests.  This would have been a maintenance issue for Adams and a compatibility issue for Emacsapiens.
+</p>
+
+<p>
+What really made Icicles join the <a href="https://en.wikipedia.org/wiki/Dodo">Dodo</a> in the archives of extinction?  From my research, it seems like its fate came down to a distribution choice.  Adams published Icicles exclusively through EmacsWiki, and when MELPA removed all wiki-hosted packages in 2017 over security concerns (anyone can edit a wiki, including the elisp you're about to auto-install), he declined to migrate<sup><a id="fnr.3" class="footref" href="https://www.chiply.dev/#fn.3" role="doc-backlink">3</a></sup>.  Icicles simply vanished from the archive most users browse.  It was still receiving updates as recently as 2025, but almost nobody installs it.
+</p>
+
+<p>
+The influence on the modern stack, it should be said, was parallel rather than lineal.  Omar Antolin Camarena has noted that neither he nor Daniel Mendler ever used Icicles, and that they typically discover the precedence <i>retrospectively</i>.  They implement a feature, and Adams points out that he shipped something similar more than a decade earlier<sup><a id="fnr.1.1" class="footref" href="https://www.chiply.dev/#fn.1" role="doc-backlink">1</a></sup>.  The modern stack reinvented these ideas rather than inheriting them.  It is striking to me that the features, albeit under a different architecture, were rediscovered independently by the VOMPECCC developers.  <a href="https://en.wikipedia.org/wiki/Multiple_discovery">Multiple discovery</a> has always fascinated me, and the Icicles + VOMPECCC story is a textbook instance of this phenomenon.
+</p>
+
+<p>
+I also think it's thought-provoking that the most precious features of a good completion system existed in the earliest and latest efforts in this domain.  This emphasizes the importance of <i>ideas</i> and the potency of Emacs to bring these ideas to fruition.  The history of completion in Emacs is bookended by the insights of Drew Adams and the VOMPECCC maintainers.
+</p>
+</div>
+</div>
+<div id="outline-container-helm-section" class="outline-3">
+<h3 id="helm-section"><span class="section-number-3">3.2.</span> Helm: The Kitchen Sink</h3>
+<div class="outline-text-3" id="text-helm-section">
+<p>
+<a href="https://github.com/emacs-helm/helm">Helm</a> traces its lineage to <code>anything.el</code>, created by Tamas Patrovics in 2007.  Thierry Volpiatto, a French alpine guide who taught himself programming after discovering Linux in 2006<sup><a id="fnr.4" class="footref" href="https://www.chiply.dev/#fn.4" role="doc-backlink">4</a></sup>, forked it as Helm in 2011 and contributed nearly 7,000 commits over the following decade.  Helm became the most downloaded package on MELPA<sup><a id="fnr.5" class="footref" href="https://www.chiply.dev/#fn.5" role="doc-backlink">5</a></sup> and the default completion framework in Spacemacs, which drove massive adoption during 2013&#x2013;2018.
+</p>
+
+<p>
+Helm's ambition was impressive but all-encompassing.  It provided its own candidate display, filtering, action system, source API (via EIEIO classes), and dozens of built-in commands for things like file finding, buffer switching, grep, and more&#x2026;.  The actions system was comprehensive too &#x2014; it offered 44+ file actions alone.
+</p>
+
+<blockquote class="pull-quote pull-left">
+<p>
+Helm showed what great completion could feel like.  Its architecture showed what happens when a single maintainer carries every concern alone.
+</p>
+</blockquote>
+
+<p>
+The cost was proportional to Thierry's ambition.  Users reported <a href="https://github.com/emacs-helm/helm/issues/936">multi-second delays</a> on basic operations after extended use, <a href="https://github.com/emacs-helm/helm/issues/1976">100&#x2013;500ms lag</a> on window popups, and CPU-intensive fuzzy matching that required disabling for large projects.  Samuel Barreto's widely cited <a href="https://sam217pa.github.io/2016/09/13/from-helm-to-ivy/">"From Helm to Ivy"</a> essay called Helm "a big behemoth size package" and reported using only a third of its capabilities.
+</p>
+
+<p>
+Most critically, Helm replaced Emacs's <code>completing-read</code> entirely with its own proprietary <code>helm-source</code> API.  Every Helm extension was written against this API.  <i>None of them could be reused with any other completion system</i>.  That was the helm killer for me: if Helm's development stalled &#x2014; and it did, twice, in <a href="https://github.com/emacs-helm/helm/issues/2083">2018</a> and <a href="https://github.com/emacs-helm/helm/issues/2386">2020</a><sup><a id="fnr.6" class="footref" href="https://www.chiply.dev/#fn.6" role="doc-backlink">6</a></sup> &#x2014; every downstream package would be stranded.
+</p>
+</div>
+</div>
+<div id="outline-container-ivy-section" class="outline-3">
+<h3 id="ivy-section"><span class="section-number-3">3.3.</span> Ivy: The Lighter Monolith</h3>
+<div class="outline-text-3" id="text-ivy-section">
+<p>
+<a href="https://github.com/abo-abo/swiper">Ivy</a> emerged in 2015 as Oleh Krehel's direct reaction to Helm's complexity.  Where Helm tried to do everything, Oleh aimed to be more minimalist or at least better factored.  The package split its concerns into three logical components: Ivy (the completion UI), Swiper (an isearch replacement), and Counsel (enhanced commands).
+</p>
+
+<p>
+In practice, the split was cosmetic.  All three lived in a single repository.  Counsel was coupled to Ivy's internals.  And the core architectural choice was the same as Helm's: Ivy defined its own completion API, <code>ivy-read</code>, and Counsel commands called <code>ivy-read</code> directly rather than <code>completing-read</code>.  <b>Code written for Ivy worked only with Ivy.</b>
+</p>
+
+<p>
+The <code>ivy-read</code> function grew organically to accept roughly 20 arguments with multiple special cases<sup><a id="fnr.7" class="footref" href="https://www.chiply.dev/#fn.7" role="doc-backlink">7</a></sup>.  As the <a href="https://github.com/radian-software/selectrum">Selectrum</a> developers noted: "When Ivy became a more general-purpose interactive selection package, more and more special cases were added to make various commands work properly."  Users reported <a href="https://github.com/abo-abo/swiper/issues/1571">performance degradation</a> after extended use, and Ivy <a href="https://github.com/abo-abo/swiper/issues/3001">broke with Emacs 28 and again with Emacs 30</a>, forcing compatibility polyfills.  This is stressful for not only the consumers of Ivy, but also for the maintainers.
+</p>
+
+<p>
+When Ivy's original maintainer stepped back, the project entered a period of reduced maintenance.  A new maintainer has since taken over and released version 0.15.1, but active feature development has slowed considerably from the 2016&#x2013;2020 peak.
+</p>
+</div>
+</div>
+<div id="outline-container-unix-violation" class="outline-3">
+<h3 id="unix-violation"><span class="section-number-3">3.4.</span> The Unix Philosophy Lens</h3>
+<div class="outline-text-3" id="text-unix-violation">
+<p>
+The Unix philosophy, as articulated by Doug McIlroy<sup><a id="fnr.8" class="footref" href="https://www.chiply.dev/#fn.8" role="doc-backlink">8</a></sup>, is straightforward: "Write programs that do one thing and do it well.  Write programs to work together."  Viewed through this lens, both Helm and Ivy bundle too many concerns into packages that communicate through proprietary APIs (<code>helm-source</code>, <code>ivy-read</code>) rather than Emacs's native <code>completing-read</code> contract.  The result is that extensions and backends written for one framework cannot be reused with another, making an investment in either tool non-transferable.  Icicles is the instructive edge case here because it honored the native contract yet still bundled all concerns into a single 86,000-line package with a bus factor of one.  Icicles's problem was never proprietary APIs, but rather the bundling itself, and the fragility that follows from it.
+</p>
+
+<p>
+None of this diminishes what they achieved, by the way.  I'm personally a huge Helm and Ivy fan and I've build with them and consumed them directly for years.  In my opinion, the legacy of Helm and Ivy is that they showed the community what great completion <i>felt</i> like, and gave a taste of what a fully featured completion system built on the Emacs substrate <i>could be</i>.  The question is whether the architecture that delivered those features is the one we want to build on going forward.
+</p>
+
+<p>
+The irony is that Emacs already provides the right abstraction.  
+</p>
+
+<ul class="org-ul">
+<li><code>completing-read</code> is a stable, well-specified API that any UI can render<sup><a id="fnr.9" class="footref" href="https://www.chiply.dev/#fn.9" role="doc-backlink">9</a></sup>.</li>
+<li><code>completion-styles</code> is a pluggable system for controlling how input matches candidates<sup><a id="fnr.10" class="footref" href="https://www.chiply.dev/#fn.10" role="doc-backlink">10</a></sup>.</li>
+<li><code>completion-at-point-functions</code> is a standard hook for in-buffer completion backends.</li>
+</ul>
+
+<p>
+The infrastructure for composable completion has existed for years.  It just needed packages that actually used it.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-vompeccc-framework" class="outline-2">
+<h2 id="vompeccc-framework"><span class="section-number-2">4.</span> The VOMPECCC Framework&#xa0;&#xa0;&#xa0;<span class="tag"><span class="vompeccc">vompeccc</span>&#xa0;<span class="framework">framework</span></span></h2>
+<div class="outline-text-2" id="text-vompeccc-framework">
+<p>
+VOMPECCC is not a framework in the traditional sense.  There is no single repository, no shared dependency, and no coordinating package.  It is eight independent packages, maintained by three different developers, that compose through Emacs's standard APIs to cover <i>every</i> concern of a complete completion system.
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Package</th>
+<th scope="col" class="org-left">Concern</th>
+<th scope="col" class="org-left">Author</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">Vertico</td>
+<td class="org-left">Minibuffer display</td>
+<td class="org-left"><a href="https://github.com/minad">Daniel Mendler</a></td>
+</tr>
+
+<tr>
+<td class="org-left">Orderless</td>
+<td class="org-left">Filtering / matching</td>
+<td class="org-left"><a href="https://github.com/oantolin">Omar Antolin Camarena</a> &amp; Daniel Mendler</td>
+</tr>
+
+<tr>
+<td class="org-left">Marginalia</td>
+<td class="org-left">Candidate annotations</td>
+<td class="org-left">Omar Antolin Camarena &amp; Daniel Mendler</td>
+</tr>
+
+<tr>
+<td class="org-left">Prescient</td>
+<td class="org-left">Sorting / ranking</td>
+<td class="org-left"><a href="https://github.com/radian-software">Radon Rosborough</a></td>
+</tr>
+
+<tr>
+<td class="org-left">Embark</td>
+<td class="org-left">Contextual actions</td>
+<td class="org-left">Omar Antolin Camarena</td>
+</tr>
+
+<tr>
+<td class="org-left">Consult</td>
+<td class="org-left">Enhanced commands</td>
+<td class="org-left">Daniel Mendler</td>
+</tr>
+
+<tr>
+<td class="org-left">Corfu</td>
+<td class="org-left">In-buffer display</td>
+<td class="org-left">Daniel Mendler</td>
+</tr>
+
+<tr>
+<td class="org-left">Cape</td>
+<td class="org-left">In-buffer backends</td>
+<td class="org-left">Daniel Mendler</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+The architecture maps cleanly onto the six concerns identified earlier:
+</p>
+
+<pre>
+                Minibuffer                     Buffer
+                ----------                     ------
+Display:        Vertico                        Corfu
+Filtering:      Orderless          (shared across both)
+Sorting:        Prescient          (shared across both)
+Annotations:    Marginalia         (shared across both)
+Actions:        Embark             (shared across both)
+Backends:       Consult                        Cape
+</pre>
+
+<p>
+Each package targets a single layer, and they all communicate through standard Emacs APIs: <code>completing-read</code>, <code>completion-styles</code>, <code>completion-at-point-functions</code>, annotation functions, and keymaps.  No package knows about the others' internals ‼️, and because of this all of them can be replaced without affecting the rest.
+</p>
+</div>
+</div>
+<div id="outline-container-vertico" class="outline-2">
+<h2 id="vertico"><span class="section-number-2">5.</span> Vertico: The Display Layer&#xa0;&#xa0;&#xa0;<span class="tag"><span class="vertico">vertico</span>&#xa0;<span class="display">display</span></span></h2>
+<div class="outline-text-2" id="text-vertico">
+<p>
+<a href="https://github.com/minad/vertico">Vertico</a> (VERTical Interactive COmpletion) provides a vertical candidate list in the minibuffer.  It is roughly 600 lines of code, excluding its extensions.
+</p>
+
+<p>
+Vertico's defining characteristic is strict adherence to the <code>completing-read</code> contract.  It doesn't filter candidates (that's your completion style's job).  It doesn't annotate them (that's your annotation function's job).  The one layer it <i>does</i> touch is sorting: Vertico ships a default sort driven by <code>vertico-sort-history-duplicate</code>, which counts duplicates in minibuffer history with exponential decay of older usage, giving a simplified prescient-like frecency score out of the box.  That sort is fully overridable &#x2014; swap in Prescient or any other ordering function and Vertico defers to it &#x2014; and one consequence worth naming is that the stack is often perfectly usable without Prescient at all if you are happy with the history-based default.  Beyond sorting, Vertico <i>just displays</i> candidates.  Any command that calls <code>completing-read</code>, whether built-in or third-party, automatically gets Vertico's UI with zero configuration.
+</p>
+
+<p>
+If you think 1 package for display is overkill, like I originally did before migrating to VOMPECCC, keep reading.
+</p>
+
+<p>
+Vertico ships with <i>13</i> built-in extensions that modify the display behavior:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Extension</th>
+<th scope="col" class="org-left">Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>vertico-buffer</code></td>
+<td class="org-left">Display in a regular buffer instead of the minibuffer</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>vertico-directory</code></td>
+<td class="org-left">Ido-like directory navigation (backspace deletes path components)</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>vertico-flat</code></td>
+<td class="org-left">Horizontal, flat display</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>vertico-grid</code></td>
+<td class="org-left">Grid layout</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>vertico-indexed</code></td>
+<td class="org-left">Select candidates by numeric prefix argument</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>vertico-mouse</code></td>
+<td class="org-left">Mouse scrolling and selection</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>vertico-multiform</code></td>
+<td class="org-left">Per-command or per-category display configuration</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>vertico-quick</code></td>
+<td class="org-left">Avy-style quick selection keys</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>vertico-repeat</code></td>
+<td class="org-left">Repeat last completion session</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>vertico-reverse</code></td>
+<td class="org-left">Bottom-to-top display</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>vertico-suspend</code></td>
+<td class="org-left">Suspend and restore completion sessions</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>vertico-unobtrusive</code></td>
+<td class="org-left">Show only a single candidate</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+The <code>vertico-multiform</code> extension is particularly worth configuring: it lets you set per-command display modes, so <code>consult-line</code> can open in a full buffer while <code>M-x</code> stays in the minibuffer.
+</p>
+
+<p>
+<b>Created:</b> April 2021.  <b>Stars:</b> ~1,800.  <b>Available on:</b> GNU ELPA.
+</p>
+</div>
+</div>
+<div id="outline-container-orderless" class="outline-2">
+<h2 id="orderless"><span class="section-number-2">6.</span> Orderless: The Filtering Layer&#xa0;&#xa0;&#xa0;<span class="tag"><span class="orderless">orderless</span>&#xa0;<span class="filtering">filtering</span></span></h2>
+<div class="outline-text-2" id="text-orderless">
+<p>
+<a href="https://github.com/oantolin/orderless">Orderless</a> is a <i>completion style</i> &#x2014; it plugs into Emacs's <code>completion-styles</code> variable, the standard mechanism for controlling how user input is matched against candidates.  Where built-in styles like <code>basic</code> require prefix matching and <code>flex</code> does single-pattern fuzzy matching, Orderless splits your input into space-separated components and matches candidates that contain <i>all</i> components in <i>any</i> order (Orderless reveals its namesake 😜).
+</p>
+
+<p>
+Each component can independently use a different matching method:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Style</th>
+<th scope="col" class="org-left">Example</th>
+<th scope="col" class="org-left">Matches</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>orderless-literal</code></td>
+<td class="org-left"><code>buffer</code></td>
+<td class="org-left"><code>switch-to-buffer</code></td>
+</tr>
+
+<tr>
+<td class="org-left"><code>orderless-regexp</code></td>
+<td class="org-left"><code>^con.*mode$</code></td>
+<td class="org-left"><code>conf-mode</code></td>
+</tr>
+
+<tr>
+<td class="org-left"><code>orderless-initialism</code></td>
+<td class="org-left"><code>stb</code></td>
+<td class="org-left"><code>switch-to-buffer</code></td>
+</tr>
+
+<tr>
+<td class="org-left"><code>orderless-flex</code></td>
+<td class="org-left"><code>stbf</code></td>
+<td class="org-left"><code>switch-to-buffer</code></td>
+</tr>
+
+<tr>
+<td class="org-left"><code>orderless-prefixes</code></td>
+<td class="org-left"><code>s-t-b</code></td>
+<td class="org-left"><code>switch-to-buffer</code></td>
+</tr>
+
+<tr>
+<td class="org-left"><code>orderless-literal-prefix</code></td>
+<td class="org-left"><code>swi</code></td>
+<td class="org-left"><code>switch-to-buffer</code></td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Style dispatchers let you select a matching method per component using affix characters: <code>=</code>​= for literal, <code>~</code> for flex, <code>,</code> for initialism, <code>!</code> for negation, and <code>&amp;</code> for <code>orderless-annotation</code>, the style that matches against whatever annotation text the current completion exposes (most commonly Marginalia's &#x2014; see the Marginalia section below for the full story on that cross-package synergy).  The system is fully extensible.
+</p>
+
+<p>
+The typical configuration sets <code>completion-styles</code> to <code>'(orderless basic)</code>, with <code>partial-completion</code> for the <code>file</code> category so that <code>~/d/s</code> expands path components like <code>~/Documents/src</code>.  The fallback to <code>basic</code> is deliberate: some Emacs features (TRAMP hostname completion, dynamic completion tables) require a prefix-matching style.
+</p>
+
+<p>
+Let's keep beating the dead horse of this post's theme: because Orderless is a standard completion style, it works with <i>any</i> completion UI that uses Emacs's <code>completing-read</code> API: Vertico, Icomplete, the default <code>*Completions*</code> buffer, and even the minibuffer in Emacs's stock configuration.
+</p>
+
+<p>
+<b>Quick timeout: for readers getting to this point thinking "Wow Vertico plus Orderless is a power stack, let's keep stacking", you certainly can see things this way, but instead, I encourage you to consider what it would be like to use each package <i>without</i> the others.  That will give you a better understanding of how the consituent stars in the VOMPECCC constellation behave independently.  And that's the long term ROI you'll get from VOMPECCC.  The independence is what makes stacking safe and fortuitous, but it doesn't make it necessary.</b>
+</p>
+
+<p>
+<b>Created:</b> April 2020.  <b>Stars:</b> ~979.  <b>Available on:</b> GNU ELPA.
+</p>
+</div>
+</div>
+<div id="outline-container-marginalia" class="outline-2">
+<h2 id="marginalia"><span class="section-number-2">7.</span> Marginalia: The Annotation Layer&#xa0;&#xa0;&#xa0;<span class="tag"><span class="marginalia">marginalia</span>&#xa0;<span class="annotations">annotations</span></span></h2>
+<div class="outline-text-2" id="text-marginalia">
+<p>
+<a href="https://github.com/minad/marginalia">Marginalia</a> adds contextual annotations to minibuffer completion candidates.  The name refers to notes written in the margins of books, and here it means metadata displayed alongside each candidate.
+</p>
+
+<p>
+Marginalia detects the <i>category</i> of the current completion (files, commands, variables, faces, buffers, bookmarks, packages, etc.) and selects an appropriate annotator function.  The detection works through two mechanisms: <code>marginalia-classify-by-command-name</code> (lookup table keyed by calling command) and <code>marginalia-classify-by-prompt</code> (regex matching against the minibuffer prompt text).
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Category</th>
+<th scope="col" class="org-left">Annotations shown</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">Command</td>
+<td class="org-left">Keybinding, docstring summary</td>
+</tr>
+
+<tr>
+<td class="org-left">File</td>
+<td class="org-left">Size, modification date, permissions</td>
+</tr>
+
+<tr>
+<td class="org-left">Variable</td>
+<td class="org-left">Current value, docstring</td>
+</tr>
+
+<tr>
+<td class="org-left">Face</td>
+<td class="org-left">Preview of the face styling</td>
+</tr>
+
+<tr>
+<td class="org-left">Symbol</td>
+<td class="org-left">Class indicator (v/f/c), docstring</td>
+</tr>
+
+<tr>
+<td class="org-left">Buffer</td>
+<td class="org-left">Mode, size, file path</td>
+</tr>
+
+<tr>
+<td class="org-left">Bookmark</td>
+<td class="org-left">Type, target location</td>
+</tr>
+
+<tr>
+<td class="org-left">Package</td>
+<td class="org-left">Version, status, description</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+<code>marginalia-cycle</code> (typically bound to <code>M-A</code>) lets you cycle between annotation levels: detailed, abbreviated, or disabled entirely.  This is useful when annotations are consuming screen space during narrow completions.
+</p>
+
+<p>
+Marginalia hooks into Emacs's <code>annotation-function</code> and <code>affixation-function</code> properties in completion metadata.  Sorry again to the dead horse I've been wailing on, but yes, this means Marginalia works with any completion UI that respects these properties.  It is the framework-agnostic successor to <a href="https://github.com/Yevgnen/ivy-rich">ivy-rich</a><sup><a id="fnr.11" class="footref" href="https://www.chiply.dev/#fn.11" role="doc-backlink">11</a></sup>, which provided similar annotations but was Ivy-specific.  It's cool to see Oleh and Thierry's visions carry on in these packages!
+</p>
+
+<p>
+This was a mind blower to me when I discovered it - one subtle but consequential effect of <i>combining Marginalia with Orderless</i> is that the annotations themselves become <i>searchable</i>.  The credit splits cleanly along package boundaries: Marginalia exposes per-candidate metadata through the standard <code>annotation-function</code> hook, and Orderless's <code>orderless-annotation</code> style (triggered by the <code>&amp;</code> dispatcher) is what actually matches your input against that annotation text.  Neither package strictly requires the other &#x2014; Marginalia without Orderless still <i>displays</i> annotations, and Orderless without Marginalia still dispatches <code>&amp;</code> against whatever annotation source a given prompt exposes &#x2014; but the combination is where the real leverage lives.  This is a tacit soft coupling worth naming honestly: the packages do compose through standard Emacs APIs, but neither package's README loudly advertises the other, so most users discover the combination by accident.  Running <code>M-x</code> and typing <code>window &amp;frame</code> narrows to commands whose name contains "window" <i>and</i> whose docstring (surfaced by Marginalia, searched by Orderless) contains "frame".  The search/matching space extends beyond candidate identifiers into candidate metadata, which is an <i>unusually large leverage gain for what feels like a cosmetic layer</i>.  You are no longer constrained to remembering exact names (🤯); you can reach for commands, files, or buffers by properties that were previously invisible to your completion input.  This helps to solve for cases where you have a ICR UI, but you don't know exactly what you're looking for.  It can also be used to help you 'browse' candidates based on their characteristics as opposed to their names.  Honestly my favorite feature of any of the VOMPECCC packages.
+</p>
+
+<p>
+<b>Created:</b> December 2020.  <b>Stars:</b> ~919.  <b>Available on:</b> GNU ELPA.
+</p>
+</div>
+</div>
+<div id="outline-container-prescient" class="outline-2">
+<h2 id="prescient"><span class="section-number-2">8.</span> Prescient: The Sorting Layer&#xa0;&#xa0;&#xa0;<span class="tag"><span class="prescient">prescient</span>&#xa0;<span class="sorting">sorting</span></span></h2>
+<div class="outline-text-2" id="text-prescient">
+<p>
+<a href="https://github.com/radian-software/prescient.el">Prescient</a> provides intelligent sorting and filtering of completion candidates based on recency and frequency of use.  The portmanteau <i>frecency</i> captures the combined metric that drives the ranking.  
+</p>
+
+<p>
+Orderless and Prescient are often confused with one another: the difference is that while Orderless answers "which candidates match?", Prescient answers "in what order should they appear?"
+</p>
+
+<p>
+The sorting is hierarchical:
+</p>
+
+<ol class="org-ol">
+<li><b>Recency</b> &#x2014; most recently selected candidates appear first</li>
+<li><b>Frequency</b> &#x2014; frequently selected candidates next, with scores that decay over time</li>
+<li><b>Length</b> &#x2014; remaining candidates sorted by string length (shorter first)</li>
+</ol>
+
+<p>
+Usage statistics persist across Emacs sessions via <code>prescient-persist-mode</code>, which writes to a save file.  This means Prescient learns your habits: if you frequently run <code>magit-status</code> from <code>M-x</code>, it surfaces near the top after a few uses, regardless of where it falls alphabetically.
+</p>
+
+<p>
+Prescient ships as a core library plus framework-specific adapters &#x2014; <code>vertico-prescient</code> and <code>corfu-prescient</code> being the relevant ones for VOMPECCC.  A key architectural insight is that both Vertico and Corfu work seamlessly with Prescient.
+</p>
+
+<p>
+A common and powerful configuration combines Orderless for filtering with Prescient for sorting.  Among the candidates filtered by Orderless, the most recent and frequent ones get promoted to the top.
+</p>
+
+<p>
+Prescient also provides its own filtering methods (literal, regexp, initialism, fuzzy, prefix, anchored) with on-the-fly toggling via <code>M-s</code> prefix commands.  However, I personally prefer Orderless for filtering and use Prescient purely for its sorting intelligence.  I sort of act as if Prescient was cohesive in this way, rather than giving it responsibility for 2 orthogonal features.
+</p>
+
+<p>
+<b>Created:</b> August 2017.  <b>Stars:</b> ~695.  <b>Available on:</b> MELPA.
+</p>
+</div>
+</div>
+<div id="outline-container-embark" class="outline-2">
+<h2 id="embark"><span class="section-number-2">9.</span> Embark: The Action Layer&#xa0;&#xa0;&#xa0;<span class="tag"><span class="embark">embark</span>&#xa0;<span class="actions">actions</span></span></h2>
+<div class="outline-text-2" id="text-embark">
+<p>
+<a href="https://github.com/oantolin/embark">Embark</a> provides a framework for performing context-aware actions on "targets" &#x2014; the thing at point or the current completion candidate.  Think of it as a keyboard-driven right-click context menu that works everywhere in Emacs: in the minibuffer and in normal buffers.
+</p>
+
+<p>
+The core command is <code>embark-act</code>.  When invoked, Embark determines the type of the target (file, buffer, URL, symbol, command, etc.) and opens a keymap of single-letter actions appropriate to that type:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Target</th>
+<th scope="col" class="org-left">Example actions</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">File</td>
+<td class="org-left">Open, delete, copy, rename, byte-compile, open as root</td>
+</tr>
+
+<tr>
+<td class="org-left">Buffer</td>
+<td class="org-left">Switch to, kill, bury, open in other window</td>
+</tr>
+
+<tr>
+<td class="org-left">URL</td>
+<td class="org-left">Browse, download, copy</td>
+</tr>
+
+<tr>
+<td class="org-left">Symbol</td>
+<td class="org-left">Describe, find definition, find references</td>
+</tr>
+
+<tr>
+<td class="org-left">Package</td>
+<td class="org-left">Install, delete, describe, browse homepage</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+There are over 100 preconfigured actions across all target types.
+</p>
+
+<p>
+Importantly, the 100+ preconfigured actions are the floor, not the ceiling.  Any existing Emacs command can be invoked as an action on the current target, on the fly, with no pre-registration and &#x2014; most of the time &#x2014; no wrapper or glue code.  This was an explicit design goal.  In Helm and Ivy, using a command as an action required writing a trivial wrapper <i>and</i> having the foresight to register it before you ever reached for it; the set of available actions was whatever you had remembered to pre-declare.  With Embark, the keymap of default actions is just a convenient shortcut on top of a much larger implicit set &#x2014; <i>every</i> command Emacs knows about &#x2014; and the space of things you can do to a completion candidate is effectively open-ended.
+</p>
+
+<p>
+Beyond <code>embark-act</code>, Embark provides several other capabilities:
+</p>
+
+<ul class="org-ul">
+<li><b><code>embark-dwim</code></b> runs the default action without showing the menu</li>
+<li><b><code>embark-act-all</code></b> applies the same action to every current candidate (e.g., kill all matching buffers)</li>
+<li><b><code>embark-collect</code></b> snapshots current candidates into a persistent buffer</li>
+<li><b><code>embark-live</code></b> creates a live-updating collection that refreshes as you type</li>
+<li><b><code>embark-export</code></b> exports candidates into the appropriate Emacs major mode: file candidates become a Dired buffer, grep results become a grep-mode buffer (editable with <code>wgrep</code>), buffer candidates become an Ibuffer buffer</li>
+<li><b><code>embark-become</code></b> switches to a different command mid-stream, transferring your input</li>
+</ul>
+
+<p>
+Two of these deserve special attention, because they change what a completion session <i>is</i>.
+</p>
+
+<p>
+<b><code>embark-collect</code></b> freezes the current candidate set into a standalone buffer that persists after the minibuffer exits.  This converts an ephemeral interaction (browse, pick, leave) into something durable (collect, hand off, revisit later).  The collected buffer remains an Embark target, so the same keymap of actions applies to each entry.  It is the right tool when the candidate list <i>itself</i> is the useful artifact: a shortlist of files to process, a set of buffers you want to act on later, a reference you want to keep open on the side.
+</p>
+
+<p>
+<b><code>embark-export</code></b> goes one step further: instead of a generic candidate buffer, it materializes a buffer in the <i>native major mode appropriate to the candidate type</i>.  File candidates become a Dired buffer, with Dired's decades of filesystem operations available.  Grep-style candidates become a grep-mode buffer that <code>wgrep</code> can turn into a multi-file editing session, buffer candidates become Ibuffer, package candidates become the package menu, etc&#x2026;.  Each export targets a major mode purpose-built for the candidate type, so you end up inside the tool that was already the best one for the job, arrived at on demand, from a completion prompt, with no navigation overhead.  Few interaction patterns in computing convert <i>generic</i> into <i>specialized</i> this cleanly.
+</p>
+
+<blockquote class="pull-quote pull-right">
+<p>
+Embark is a difference of kind, not quantity, compared to Helm and Ivy's action systems &#x2014; because it works everywhere, across all types of objects<sup><a id="fnr.12" class="footref" href="https://www.chiply.dev/#fn.12" role="doc-backlink">12</a></sup>.
+</p>
+</blockquote>
+
+<p>
+Using embark and consult together we can see a canonical example of this pattern: exporting <code>consult-ripgrep</code> results gives you a <code>wgrep</code>-editable grep buffer, so the workflow &#x2014; search with Consult, export with Embark, edit with wgrep &#x2014; compounds three independent packages into a multi-file refactor tool without any of them knowing about the others.
+</p>
+
+<p>
+<b>Created:</b> May 2020.  <b>Stars:</b> ~1,200.  <b>Available on:</b> GNU ELPA.
+</p>
+</div>
+</div>
+<div id="outline-container-consult" class="outline-2">
+<h2 id="consult"><span class="section-number-2">10.</span> Consult: The Command Layer&#xa0;&#xa0;&#xa0;<span class="tag"><span class="consult">consult</span>&#xa0;<span class="commands">commands</span></span></h2>
+<div class="outline-text-2" id="text-consult">
+<p>
+<a href="https://github.com/minad/consult">Consult</a> provides 50+ enhanced commands built on <code>completing-read</code>.  It is the spiritual successor to Counsel (from the Ivy ecosystem) but designed to work with <i>any</i> completion UI.  Where Counsel called <code>ivy-read</code> directly, Consult uses the native contract, which means its commands work with Vertico, Icomplete, fido-mode, or even Emacs's default completion buffer.
+</p>
+
+<p>
+Consult's commands span several categories:
+</p>
+
+<p>
+<b>Search:</b>
+</p>
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Command</th>
+<th scope="col" class="org-left">Purpose</th>
+<th scope="col" class="org-left">Replaces</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>consult-line</code></td>
+<td class="org-left">Search lines in current buffer</td>
+<td class="org-left">Swiper</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>consult-line-multi</code></td>
+<td class="org-left">Search across multiple buffers</td>
+<td class="org-left">Swiper-all</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>consult-ripgrep</code></td>
+<td class="org-left">Async ripgrep search</td>
+<td class="org-left"><code>counsel-rg</code></td>
+</tr>
+
+<tr>
+<td class="org-left"><code>consult-grep</code></td>
+<td class="org-left">Async grep search</td>
+<td class="org-left"><code>counsel-grep</code></td>
+</tr>
+
+<tr>
+<td class="org-left"><code>consult-git-grep</code></td>
+<td class="org-left">Git-aware grep</td>
+<td class="org-left"><code>counsel-git-grep</code></td>
+</tr>
+
+<tr>
+<td class="org-left"><code>consult-find</code></td>
+<td class="org-left">Async file finding</td>
+<td class="org-left"><code>counsel-find</code></td>
+</tr>
+</tbody>
+</table>
+
+<p>
+<b>Navigation:</b>
+</p>
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Command</th>
+<th scope="col" class="org-left">Purpose</th>
+<th scope="col" class="org-left">Replaces</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>consult-buffer</code></td>
+<td class="org-left">Enhanced buffer switching</td>
+<td class="org-left"><code>helm-mini</code></td>
+</tr>
+
+<tr>
+<td class="org-left"><code>consult-imenu</code></td>
+<td class="org-left">Flat imenu with grouping</td>
+<td class="org-left"><code>helm-imenu</code></td>
+</tr>
+
+<tr>
+<td class="org-left"><code>consult-outline</code></td>
+<td class="org-left">Navigate headings with preview</td>
+<td class="org-left">Built-in</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>consult-goto-line</code></td>
+<td class="org-left">Goto line with live preview</td>
+<td class="org-left">Built-in</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>consult-bookmark</code></td>
+<td class="org-left">Enhanced bookmark selection</td>
+<td class="org-left">Built-in</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>consult-recent-file</code></td>
+<td class="org-left">Recent file selection with preview</td>
+<td class="org-left"><code>counsel-recentf</code></td>
+</tr>
+</tbody>
+</table>
+
+<p>
+<b>Editing and miscellaneous:</b>
+</p>
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Command</th>
+<th scope="col" class="org-left">Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>consult-yank-from-kill-ring</code></td>
+<td class="org-left">Browse kill ring interactively</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>consult-theme</code></td>
+<td class="org-left">Preview themes before applying</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>consult-man</code></td>
+<td class="org-left">Async man page lookup</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>consult-flymake</code></td>
+<td class="org-left">Navigate Flymake diagnostics</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>consult-org-heading</code></td>
+<td class="org-left">Navigate org headings</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Three features make Consult particularly powerful:
+</p>
+
+<p>
+<b>Live preview:</b> Most commands show a real-time preview as you navigate candidates.  <code>consult-line</code> highlights the matching line in the buffer.  <code>consult-theme</code> applies the theme before you select it.  <code>consult-goto-line</code> scrolls to the line as you type the number.
+</p>
+
+<p>
+<b>Narrowing and grouping:</b> <code>consult-buffer</code> combines buffers, recent files, bookmarks, and project items into a single unified list.  Narrowing keys filter to a single source: <code>b</code> SPC for buffers, <code>f</code> SPC for files, <code>m</code> SPC for bookmarks.  Custom sources can be added via <code>consult-buffer-sources</code>.
+</p>
+
+<p>
+<b>Two-level async filtering:</b> Commands like <code>consult-ripgrep</code> split input at <code>#</code>: everything before it goes to the external tool as the search pattern, everything after it filters the results locally with your completion style.  <code>error#handler</code> searches for "error" with ripgrep, then narrows to results containing "handler" using Orderless.  Async support is an enormously important feature, because it makes the cognitive cost of search roughly constant with respect to the size of the search space.
+</p>
+
+<p>
+<b>Created:</b> November 2020.  <b>Stars:</b> ~1,600.  <b>Available on:</b> GNU ELPA.
+</p>
+</div>
+</div>
+<div id="outline-container-corfu" class="outline-2">
+<h2 id="corfu"><span class="section-number-2">11.</span> Corfu: The In-Buffer Display Layer&#xa0;&#xa0;&#xa0;<span class="tag"><span class="corfu">corfu</span>&#xa0;<span class="completion">completion</span></span></h2>
+<div class="outline-text-2" id="text-corfu">
+<p>
+<a href="https://github.com/minad/corfu">Corfu</a> (COmpletion in Region FUnction) is simply the in-buffer counterpart to Vertico.  Where Vertico handles minibuffer completion display, Corfu handles the popup that appears at point when you complete a symbol while writing code or text.  It is roughly 1,220 lines of code.
+</p>
+
+<p>
+Corfu's defining architectural choice mirrors Vertico's: it hooks into Emacs's built-in <code>completion-in-region</code> mechanism rather than inventing its own backend system.  Any mode that provides a <code>completion-at-point-function</code> (Eglot, Tree-sitter, elisp-mode, etc.) works with Corfu automatically.  Any <code>completion-style</code> (basic, partial-completion, orderless) can be used for filtering.
+</p>
+
+<p>
+This is the fundamental difference from <a href="https://github.com/company-mode/company-mode">Company</a>, the incumbent in-buffer completion framework<sup><a id="fnr.13" class="footref" href="https://www.chiply.dev/#fn.13" role="doc-backlink">13</a></sup>.  Company uses its own proprietary <code>company-backends</code> API.  Company backends don't work with <code>completion-at-point</code>, and Capfs don't work with Company (without an adapter).  Anecdotally, I've had many wrestling matches with Company and always found it incredibly difficult to set up properly.  Corfu eliminates this split.  Doom Emacs recognized this: Company is now deprecated in Doom in favor of Corfu, with plans to remove it post-v3<sup><a id="fnr.14" class="footref" href="https://www.chiply.dev/#fn.14" role="doc-backlink">14</a></sup>.
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Aspect</th>
+<th scope="col" class="org-left">Company</th>
+<th scope="col" class="org-left">Corfu</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">Backend system</td>
+<td class="org-left">Proprietary</td>
+<td class="org-left">Emacs-native Capfs</td>
+</tr>
+
+<tr>
+<td class="org-left">Popup technology</td>
+<td class="org-left">Overlays</td>
+<td class="org-left">Child frames</td>
+</tr>
+
+<tr>
+<td class="org-left">Completion styles</td>
+<td class="org-left">Limited</td>
+<td class="org-left">Any Emacs style</td>
+</tr>
+
+<tr>
+<td class="org-left">Codebase size</td>
+<td class="org-left">Many files, 3,900+ LOC in main file</td>
+<td class="org-left">Single file, ~1,220 LOC</td>
+</tr>
+
+<tr>
+<td class="org-left">Created</td>
+<td class="org-left">2009</td>
+<td class="org-left">2021</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Corfu ships with seven built-in extensions:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Extension</th>
+<th scope="col" class="org-left">Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>corfu-echo</code></td>
+<td class="org-left">Brief candidate documentation in the echo area</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>corfu-history</code></td>
+<td class="org-left">Sort by selection history/frequency</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>corfu-indexed</code></td>
+<td class="org-left">Select candidates by numeric prefix argument</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>corfu-info</code></td>
+<td class="org-left">Access candidate location and documentation</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>corfu-popupinfo</code></td>
+<td class="org-left">Documentation popup adjacent to the completion menu</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>corfu-quick</code></td>
+<td class="org-left">Avy-style quick key selection</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+<b>Created:</b> April 2021.  <b>Stars:</b> ~1,400.  <b>Available on:</b> GNU ELPA.
+</p>
+</div>
+</div>
+<div id="outline-container-cape" class="outline-2">
+<h2 id="cape"><span class="section-number-2">12.</span> Cape: The In-Buffer Backend Layer&#xa0;&#xa0;&#xa0;<span class="tag"><span class="cape">cape</span>&#xa0;<span class="backends">backends</span></span></h2>
+<div class="outline-text-2" id="text-cape">
+<p>
+<a href="https://github.com/minad/cape">Cape</a> (Completion At Point Extensions) provides a collection of modular completion backends (Capfs) and a powerful set of Capf transformers for composing and adapting them.  If Corfu is the frontend (how completions are displayed), Cape is the backend toolkit (what completions are available).
+</p>
+
+<p>
+Cape provides 13 completion backends, here are some highlights:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Capf</th>
+<th scope="col" class="org-left">Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>cape-dabbrev</code></td>
+<td class="org-left">Dynamic abbreviation from current buffers</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>cape-file</code></td>
+<td class="org-left">File path completion</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>cape-elisp-block</code></td>
+<td class="org-left">Elisp completion inside Org/Markdown blocks</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>cape-keyword</code></td>
+<td class="org-left">Programming language keyword completion</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>cape-history</code></td>
+<td class="org-left">History completion in Eshell/Comint</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+The remaining backends cover dictionary words, emoji, abbreviations, line completion, and Unicode input via TeX, SGML, and RFC 1345 mnemonics.
+</p>
+
+<p>
+Cape's Capf transformers are higher-order functions that wrap and modify backends:
+</p>
+
+<ul class="org-ul">
+<li><b><code>cape-capf-super</code></b> merges multiple Capfs into a single unified source</li>
+<li><b><code>cape-capf-case-fold</code></b> adds case-insensitive matching</li>
+<li><b><code>cape-capf-inside-code</code></b> / <b><code>cape-capf-inside-string</code></b> / <b><code>cape-capf-inside-comment</code></b> restrict activation to specific syntactic regions</li>
+<li><b><code>cape-capf-prefix-length</code></b> requires a minimum prefix before activating</li>
+<li><b><code>cape-capf-predicate</code></b> filters candidates with a custom predicate</li>
+<li><b><code>cape-capf-sort</code></b> applies custom sorting</li>
+</ul>
+
+<p>
+The <b><code>cape-company-to-capf</code></b> adapter converts any Company backend into a standard Capf, without requiring Company to be installed.  This bridges the two ecosystems: you can use Company-era backends (like <code>company-yasnippet</code>) with Corfu.  I don't personally do this, but you can if you want!
+</p>
+
+<p>
+<b>Created:</b> November 2021.  <b>Stars:</b> ~760.  <b>Available on:</b> GNU ELPA.
+</p>
+</div>
+</div>
+<div id="outline-container-subset-property" class="outline-2">
+<h2 id="subset-property"><span class="section-number-2">13.</span> The Subset Property: Use What You Want&#xa0;&#xa0;&#xa0;<span class="tag"><span class="modularity">modularity</span>&#xa0;<span class="flexibility">flexibility</span></span></h2>
+<div class="outline-text-2" id="text-subset-property">
+<p>
+The most important property of VOMPECCC is that you don't need to buy into all eight packages.  You can start with one, add another when you feel a gap, and swap any component for an alternative without breaking anything else.  
+</p>
+
+<p>
+If you're into inverting dependencies, VOMPECCC is your bag, man.
+</p>
+
+<p>
+This works because every package communicates through the native Emacs APIs rather than depending on each other's internals.  There are no hard dependencies between any of the eight packages.  Here is a map of what each package can be replaced with &#x2014; or simply omitted:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Package</th>
+<th scope="col" class="org-left">Alternative</th>
+<th scope="col" class="org-left">Or simply&#x2026;</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">Vertico</td>
+<td class="org-left">Icomplete-vertical, Mct, Ido, fido-mode</td>
+<td class="org-left">Default <code>*Completions*</code> buffer</td>
+</tr>
+
+<tr>
+<td class="org-left">Orderless</td>
+<td class="org-left">Hotfuzz, Fussy, Prescient (filtering mode)</td>
+<td class="org-left">Built-in <code>flex</code> or <code>substring</code></td>
+</tr>
+
+<tr>
+<td class="org-left">Marginalia</td>
+<td class="org-left">(none equivalent)</td>
+<td class="org-left">No annotations (still works)</td>
+</tr>
+
+<tr>
+<td class="org-left">Prescient</td>
+<td class="org-left"><code>savehist-mode</code> + stock Vertico sort</td>
+<td class="org-left">Vertico's default history sort</td>
+</tr>
+
+<tr>
+<td class="org-left">Embark</td>
+<td class="org-left">(none equivalent)</td>
+<td class="org-left">Direct command invocation</td>
+</tr>
+
+<tr>
+<td class="org-left">Consult</td>
+<td class="org-left">Built-in <code>switch-to-buffer</code>, <code>grep</code>, etc.</td>
+<td class="org-left">Standard Emacs commands</td>
+</tr>
+
+<tr>
+<td class="org-left">Corfu</td>
+<td class="org-left">Company, <code>completion-preview-mode</code></td>
+<td class="org-left">Default <code>*Completions*</code> buffer</td>
+</tr>
+
+<tr>
+<td class="org-left">Cape</td>
+<td class="org-left">Company backends, <code>hippie-expand</code></td>
+<td class="org-left">Mode-provided Capfs</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Some practical subset configurations:
+</p>
+
+<p>
+<b>Minimal (2 packages):</b> Vertico + Orderless.  You get a vertical candidate list with multi-component matching.  No annotations, no actions, no enhanced commands &#x2014; but a dramatically better <code>M-x</code> and <code>find-file</code> experience than stock Emacs.
+</p>
+
+<p>
+<b>Comfortable (4 packages):</b> Vertico + Orderless + Marginalia + Consult.  Now you have annotations on every candidate and enhanced commands with live preview.  This is probably the sweet spot for most users.
+</p>
+
+<p>
+<b>Full stack (8 packages):</b> All of VOMPECCC.  Complete coverage of both minibuffer and in-buffer completion, with intelligent sorting, contextual actions, and modular backends.
+</p>
+
+<p>
+For concrete configuration, the most reliable starting point is each package's own repository &#x2014; every package linked in the opener ships a comprehensive README with example <code>use-package</code> snippets, and most also provide wikis or info manuals covering more specialized use cases (Vertico's per-command <code>vertico-multiform</code> patterns, Cape's Capf transformer recipes, Embark's keymap customization examples, Consult's custom sources, and so on).  Reading those directly is faster than copying a consolidated configuration and then reverse-engineering what each line does, and it scales better as the packages themselves evolve.
+</p>
+</div>
+</div>
+<div id="outline-container-timeline" class="outline-2">
+<h2 id="timeline"><span class="section-number-2">14.</span> Growth and Adoption Timeline&#xa0;&#xa0;&#xa0;<span class="tag"><span class="timeline">timeline</span>&#xa0;<span class="adoption">adoption</span></span></h2>
+<div class="outline-text-2" id="text-timeline">
+<p>
+The history of Emacs completion frameworks is a progression from monolithic solutions toward composable ones.
+</p>
+
+<p>
+The early years of the table are anchored by <a href="https://www.chiply.dev/#icicles-section">Icicles</a>, whose precedence &#x2014; real, though parallel rather than lineal &#x2014; was covered in the monolith era section.
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-right" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-right">Year</th>
+<th scope="col" class="org-left">Event</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-right">1989</td>
+<td class="org-left">Hans Koomen posts <code>elect-mbuf.el</code>, Icicles' ancestor</td>
+</tr>
+
+<tr>
+<td class="org-right">1996</td>
+<td class="org-left">Kim F. Storm begins Ido</td>
+</tr>
+
+<tr>
+<td class="org-right">2005</td>
+<td class="org-left">Drew Adams rewrites <code>elect-mbuf.el</code>, renames it Icicles</td>
+</tr>
+
+<tr>
+<td class="org-right">2007</td>
+<td class="org-left">Ido included in Emacs 22; <code>anything.el</code> created (Helm's ancestor)</td>
+</tr>
+
+<tr>
+<td class="org-right">2011</td>
+<td class="org-left">Volpiatto forks <code>anything.el</code> as Helm</td>
+</tr>
+
+<tr>
+<td class="org-right">2013&#x2013;2018</td>
+<td class="org-left"><b>Helm's golden era:</b> most-downloaded MELPA package, default in Spacemacs</td>
+</tr>
+
+<tr>
+<td class="org-right">2015</td>
+<td class="org-left">Krehel creates Ivy/Swiper/Counsel</td>
+</tr>
+
+<tr>
+<td class="org-right">2016</td>
+<td class="org-left">"From Helm to Ivy" blog post sparks migration; <b>Ivy peaks ~2016&#x2013;2020</b></td>
+</tr>
+
+<tr>
+<td class="org-right">2017</td>
+<td class="org-left">Rosborough creates Prescient</td>
+</tr>
+
+<tr>
+<td class="org-right">2017 Sep</td>
+<td class="org-left">MELPA removes all EmacsWiki packages; Icicles loses its main channel</td>
+</tr>
+
+<tr>
+<td class="org-right">2018</td>
+<td class="org-left">Helm enters bug-fix-only mode (maintainer burnout)</td>
+</tr>
+
+<tr>
+<td class="org-right">2019</td>
+<td class="org-left">Rosborough creates Selectrum (first <code>completing-read</code>​-native UI)</td>
+</tr>
+
+<tr>
+<td class="org-right">2020 Apr</td>
+<td class="org-left">Antolin Camarena creates Orderless</td>
+</tr>
+
+<tr>
+<td class="org-right">2020 May</td>
+<td class="org-left">Antolin Camarena creates Embark</td>
+</tr>
+
+<tr>
+<td class="org-right">2020 Sep</td>
+<td class="org-left">Helm development officially stopped</td>
+</tr>
+
+<tr>
+<td class="org-right">2020 Nov</td>
+<td class="org-left">Mendler creates Consult</td>
+</tr>
+
+<tr>
+<td class="org-right">2020 Dec</td>
+<td class="org-left">Antolin Camarena &amp; Mendler create Marginalia</td>
+</tr>
+
+<tr>
+<td class="org-right">2021 Apr</td>
+<td class="org-left">Mendler creates Vertico and Corfu</td>
+</tr>
+
+<tr>
+<td class="org-right">2021 May</td>
+<td class="org-left">"Replacing Ivy and Counsel with Vertico and Consult" (System Crafters)</td>
+</tr>
+
+<tr>
+<td class="org-right">2021</td>
+<td class="org-left">Selectrum deprecated in favor of Vertico; Doom Emacs adds Vertico module</td>
+</tr>
+
+<tr>
+<td class="org-right">2021 Nov</td>
+<td class="org-left">Mendler creates Cape</td>
+</tr>
+
+<tr>
+<td class="org-right">2022</td>
+<td class="org-left">Doom Emacs switches default completion from Ivy to Vertico</td>
+</tr>
+
+<tr>
+<td class="org-right">2024</td>
+<td class="org-left">Ivy breaks with Emacs 30; Company deprecated in Doom in favor of Corfu</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Helm and Ivy accumulated stars over a longer period; the newer packages are growing faster relative to their age (counts as of early 2026):
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Package</th>
+<th scope="col" class="org-left">Stars</th>
+<th scope="col" class="org-left">Created</th>
+<th scope="col" class="org-left">Approx. age</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">Helm</td>
+<td class="org-left">~3,500</td>
+<td class="org-left">2011</td>
+<td class="org-left">15 years</td>
+</tr>
+
+<tr>
+<td class="org-left">Ivy/Swiper</td>
+<td class="org-left">~2,400</td>
+<td class="org-left">2015</td>
+<td class="org-left">11 years</td>
+</tr>
+
+<tr>
+<td class="org-left">Vertico</td>
+<td class="org-left">~1,800</td>
+<td class="org-left">April 2021</td>
+<td class="org-left">5 years</td>
+</tr>
+
+<tr>
+<td class="org-left">Consult</td>
+<td class="org-left">~1,600</td>
+<td class="org-left">Nov 2020</td>
+<td class="org-left">5 years</td>
+</tr>
+
+<tr>
+<td class="org-left">Corfu</td>
+<td class="org-left">~1,400</td>
+<td class="org-left">April 2021</td>
+<td class="org-left">5 years</td>
+</tr>
+
+<tr>
+<td class="org-left">Embark</td>
+<td class="org-left">~1,200</td>
+<td class="org-left">May 2020</td>
+<td class="org-left">6 years</td>
+</tr>
+
+<tr>
+<td class="org-left">Orderless</td>
+<td class="org-left">~979</td>
+<td class="org-left">April 2020</td>
+<td class="org-left">6 years</td>
+</tr>
+
+<tr>
+<td class="org-left">Marginalia</td>
+<td class="org-left">~919</td>
+<td class="org-left">Dec 2020</td>
+<td class="org-left">5 years</td>
+</tr>
+
+<tr>
+<td class="org-left">Cape</td>
+<td class="org-left">~760</td>
+<td class="org-left">Nov 2021</td>
+<td class="org-left">4 years</td>
+</tr>
+
+<tr>
+<td class="org-left">Prescient</td>
+<td class="org-left">~695</td>
+<td class="org-left">Aug 2017</td>
+<td class="org-left">9 years</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+The community momentum is clear.  Doom Emacs, one of the most popular Emacs distributions, has moved to Vertico + Corfu as its defaults<sup><a id="fnr.15" class="footref" href="https://www.chiply.dev/#fn.15" role="doc-backlink">15</a></sup>.  Modern configuration guides almost universally recommend the modular stack<sup><a id="fnr.16" class="footref" href="https://www.chiply.dev/#fn.16" role="doc-backlink">16</a></sup>.  And the upstream Emacs project itself has been integrating ideas from this ecosystem: Emacs 30 added <code>completion-preview-mode</code>, and Emacs 31 is incorporating Mct-inspired features (they love Prot, and for good reason, lol).
+</p>
+</div>
+</div>
+<div id="outline-container-tradeoffs" class="outline-2">
+<h2 id="tradeoffs"><span class="section-number-2">15.</span> The Trade-Off: Monolith vs. Composition&#xa0;&#xa0;&#xa0;<span class="tag"><span class="tradeoffs">tradeoffs</span>&#xa0;<span class="analysis">analysis</span></span></h2>
+<div class="outline-text-2" id="text-tradeoffs">
+<p>
+Engineering is about trade-offs.  The modular approach has real advantages, but it does have costs, so I want to be honest about them:
+</p>
+</div>
+<div id="outline-container-advantages" class="outline-3">
+<h3 id="advantages"><span class="section-number-3">15.1.</span> Advantages of VOMPECCC</h3>
+<div class="outline-text-3" id="text-advantages">
+<p>
+<b>No vendor lock-in.</b>  Every package builds on the same native contracts.  If any one of the eight packages is abandoned, you replace it.  Your other packages continue to work.  Contrast this with Helm, where the maintainer's burnout announcement stranded an entire ecosystem of downstream packages.
+</p>
+
+<p>
+<b>Independent maintenance.</b>  Three different developers maintain the eight packages.  Daniel Mendler maintains five (Vertico, Consult, Corfu, Cape, and co-maintains Marginalia), so the overall bus factor is not dramatically higher than a monolith.  But the key difference is structural: if Mendler stepped away, the remaining packages would continue to function independently.  Omar Antolin Camarena's Embark and Orderless would keep working.  Radon Rosborough's Prescient would keep working.  Nobody's contribution is stranded by someone else's absence.
+</p>
+
+<p>
+<b>Incremental adoption.</b>  You start with one package and add more as you discover needs.  There is no cliff of initial configuration.  You never need to understand all eight before getting value from any one.
+</p>
+
+<p>
+<b>Smaller, auditable codebases.</b>  Vertico is ~600 lines.  Corfu is ~1,220 lines.  These are packages you can actually read end to end.  Bugs are easier to find and fix in small, focused codebases.
+</p>
+
+<p>
+<b>Automatic ecosystem benefits.</b>  Because everything uses the native completion protocol, third-party packages benefit for free.  Any command that calls <code>completing-read</code> gets your chosen UI, filtering, sorting, annotations, and actions without any integration code.
+</p>
+
+<p>
+<b>Future compatibility.</b>  Emacs itself continues to improve its built-in completion system.  Packages built on the native protocol benefit from those improvements automatically.  Packages built on proprietary APIs do not.
+</p>
+</div>
+</div>
+<div id="outline-container-disadvantages" class="outline-3">
+<h3 id="disadvantages"><span class="section-number-3">15.2.</span> Disadvantages of VOMPECCC</h3>
+<div class="outline-text-3" id="text-disadvantages">
+<p>
+<b>Higher initial discovery cost.</b>  A newcomer searching "Emacs completion" finds eight packages instead of one.  Understanding the role of each, and which subset to start with, requires more research than "install Helm" or "install Ivy."  The conceptual overhead is non-trivial.
+</p>
+
+<p>
+<b>Configuration across packages.</b>  Eight packages means eight <code>use-package</code> declarations, eight sets of configuration variables, and eight places where something could be misconfigured.  Helm's all-in-one approach means one declaration, one set of variables, one source of truth.
+</p>
+
+<p>
+<b>Interaction effects.</b>  While the packages are independent, some combinations require awareness of how they interact.  Combining Orderless with Prescient requires understanding that Orderless handles filtering while Prescient handles sorting.  The <code>embark-consult</code> integration package exists because the two packages benefit from knowing about each other in specific workflows.
+</p>
+
+<p>
+<b>Less out-of-the-box polish.</b>  Helm ships with dozens of purpose-built commands.  With VOMPECCC, you compose those workflows yourself.  The result is often more powerful, but you build it rather than unwrap it.
+</p>
+
+<p>
+<b>Documentation is distributed.</b>  Each package has its own README, its own issue tracker, its own wiki.  There is no single "VOMPECCC manual."  Cross-cutting workflows (search with Consult, export with Embark, edit with wgrep) are documented across multiple repositories.
+</p>
+</div>
+</div>
+<div id="outline-container-when-to-choose" class="outline-3">
+<h3 id="when-to-choose"><span class="section-number-3">15.3.</span> When to Choose What</h3>
+<div class="outline-text-3" id="text-when-to-choose">
+<p>
+<b>Choose VOMPECCC if:</b>
+</p>
+<ul class="org-ul">
+<li>You value understanding your tools and want to read the source code</li>
+<li>You want completion that works identically with built-in and third-party commands</li>
+<li>You want to invest incrementally rather than all at once</li>
+<li>You care about long-term maintainability and Emacs version compatibility</li>
+<li>You want to mix and match components as your needs evolve</li>
+</ul>
+
+<p>
+<b>Consider Helm if:</b>
+</p>
+<ul class="org-ul">
+<li>You want maximum out-of-the-box functionality with minimal configuration</li>
+<li>You prefer a single point of documentation and support</li>
+<li>You are comfortable depending on a single package and its API</li>
+<li>You need one of Helm's highly specific, purpose-built features (like <code>helm-top</code> or <code>helm-colors</code>) and don't want to replicate them</li>
+<li>You think Thierry is a cool dude (he is)</li>
+</ul>
+
+<p>
+<b>Consider Ivy if:</b>
+</p>
+<ul class="org-ul">
+<li>You are already invested in the Ivy ecosystem with custom <code>ivy-read</code> code</li>
+<li>You prefer Ivy's action selection UX</li>
+<li>You need Spacemacs's Ivy layer specifically</li>
+<li>You think Oleh is a cool dude (he is)</li>
+</ul>
+
+<p>
+For new configurations today, the community consensus points strongly toward the modular stack.  Doom Emacs's switch to Vertico and Corfu, the deprecation of Selectrum, and the ongoing maintenance challenges of both Helm and Ivy have made the direction clear.  The question is no longer whether to use the modular approach, but which subset to start with.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-conclusion" class="outline-2">
+<h2 id="conclusion"><span class="section-number-2">16.</span> Conclusion&#xa0;&#xa0;&#xa0;<span class="tag"><span class="conclusion">conclusion</span></span></h2>
+<div class="outline-text-2" id="text-conclusion">
+<p>
+I came to this stack the way most people probably do: one package at a time, over the course of a year or so.  I started with Vertico and Orderless because my Ivy config had started fighting with Emacs 28 upgrades and I was tired of debugging someone else's <code>ivy-read</code> edge cases.  Two packages, ten minutes of configuration, and <code>M-x</code> already felt better.  Marginalia came next for me.  Once you've seen keybindings and docstrings next to every command, you can't unsee their absence.  Consult replaced Counsel, Embark replaced the "type search string, exit completion, run a different command" waltz, and Corfu replaced Company when I realized the same Orderless filtering I'd grown to depend on in the minibuffer wasn't available in my code buffers.
+</p>
+
+<p>
+The whole migration happened very incrementally, which was incidental for me, but is the point of this post.  I never sat down to "install VOMPECCC."  I solved one friction at a time, and each solution composed with the ones I already had.  That's the experience the architecture is designed to produce.
+</p>
+
+<p>
+Nobody really calls it VOMPECCC in Emacs circles, it is a mnemonic used here for the sake of an article rather than an established term.  But the packages it describes have quietly become the default recommendation for modern Emacs completion, adopted by Doom Emacs, recommended by Protesilaos Stavrou<sup><a id="fnr.17" class="footref" href="https://www.chiply.dev/#fn.17" role="doc-backlink">17</a></sup>, documented by System Crafters<sup><a id="fnr.18" class="footref" href="https://www.chiply.dev/#fn.18" role="doc-backlink">18</a></sup>, and built on by a growing ecosystem of third-party packages.
+</p>
+
+<p>
+The shift from Helm to Ivy to the modular stack follows a familiar pattern in software: monoliths are convenient until they aren't.  Composable tools with clear interfaces outlast the frameworks that try to be everything<sup><a id="fnr.19" class="footref" href="https://www.chiply.dev/#fn.19" role="doc-backlink">19</a></sup>.  Emacs figured this out forty years ago, and the modular stack described here is what completion looks like once you treat it as a <i>substrate</i>, the raw material on top of which you build Incremental Completing Read interactions, rather than as a finished product the vendor hands you.  Its completion ecosystem just needed a few years to catch up.
+</p>
+</div>
+</div>
+<div id="outline-container-tldr" class="outline-2">
+<h2 id="tldr"><span class="section-number-2">17.</span> TLDR&#xa0;&#xa0;&#xa0;<span class="tag"><span class="tldr">tldr</span></span></h2>
+<div class="outline-text-2" id="text-tldr">
+<p>
+Emacs completion is not one problem but <a href="https://www.chiply.dev/#hidden-complexity">at least six orthogonal concerns</a>: display, filtering, sorting, annotation, actions, and in-buffer completion. For a decade, <a href="https://www.chiply.dev/#monolith-problem">Helm and Ivy</a> delivered excellent experiences but bundled everything behind proprietary APIs, creating vendor lock-in and maintenance fragility. VOMPECCC names <a href="https://www.chiply.dev/#vompeccc-framework">eight independent packages</a> — <a href="https://www.chiply.dev/#vertico">Vertico</a>, <a href="https://www.chiply.dev/#orderless">Orderless</a>, <a href="https://www.chiply.dev/#marginalia">Marginalia</a>, <a href="https://www.chiply.dev/#prescient">Prescient</a>, <a href="https://www.chiply.dev/#embark">Embark</a>, <a href="https://www.chiply.dev/#consult">Consult</a>, <a href="https://www.chiply.dev/#corfu">Corfu</a>, and <a href="https://www.chiply.dev/#cape">Cape</a> — that each address a single concern and compose through Emacs's native <code>completing-read</code> contract rather than custom APIs. Because no package depends on another's internals, <a href="https://www.chiply.dev/#subset-property">any subset works on its own</a> and any component can be replaced without breaking the rest. The <a href="https://www.chiply.dev/#timeline">community has moved decisively</a> toward this modular stack, with Doom Emacs switching its defaults to Vertico and Corfu. There are <a href="https://www.chiply.dev/#tradeoffs">real trade-offs</a> — higher discovery cost and distributed configuration — but the architecture pays off in durability, auditability, and incremental adoption.
+</p>
+</div>
+</div>
+<div id="outline-container-socials" class="outline-2">
+<h2 id="socials"><span class="section-number-2">18.</span> socials</h2>
+<div class="outline-text-2" id="text-socials">
+<ul class="org-ul">
+<li><a href="https://www.reddit.com/r/softwarearchitecture/comments/1sn4gnj/vompeccc_a_modular_completion_framework_for_emacs/">r/softwarearchitecture VOMPECCC: A Modular Completion Framework for Emacs</a></li>
+<li><a href="https://www.reddit.com/r/programming/comments/1sn4e7z/vompeccc_a_modular_completion_framework_for_emacs/">r/programming VOMPECCC: A Modular Completion Framework for Emacs</a></li>
+<li><a href="https://www.reddit.com/r/emacs/comments/1sn4d2d/vompeccc_a_modular_completion_framework_for_emacs/">r/emacs VOMPECCC: A Modular Completion Framework for Emacs</a></li>
+<li><a href="https://news.ycombinator.com/item?id=47793138">VOMPECCC: A Modular Completion Framework for Emacs</a></li>
+<li><a href="https://www.linkedin.com/feed/update/urn:li:activity:7450544846848708609/">VOMPECCC: A Modular Completion Framework for Emacs</a></li>
+</ul>
+</div>
+</div>
+<div id="footnotes">
+<h2 class="footnotes">Footnotes: </h2>
+<div id="text-footnotes">
+
+<div class="footdef"><sup><a id="fn.1" class="footnum" href="https://www.chiply.dev/#fnr.1" role="doc-backlink">1</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Icicles is documented on the <a href="https://www.emacswiki.org/emacs/Icicles">EmacsWiki</a>, which also hosts its downloads; a read-only mirror is maintained at <a href="https://github.com/emacsmirror/icicles">emacsmirror/icicles</a>.  The feature set is enormous, including progressive completion, multi-command mode, candidate actions, saved completion sets, and much more.  Icicles predates most of the modular stack by over a decade.  The acknowledgement that Icicles shipped many of these ideas first comes from Omar Antolin Camarena directly (Embark's author), who has noted on Reddit that he and Daniel Mendler typically only discover the precedence retrospectively, via Drew Adams's own comments, after implementing a feature independently.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.2" class="footnum" href="https://www.chiply.dev/#fnr.2" role="doc-backlink">2</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+The history comes from Icicles' own documentation.  The section "La Petite Histoire" in <a href="https://github.com/emacsmirror/icicles/blob/master/icicles-doc2.el">icicles-doc2.el</a> reproduces Hans Koomen's original June 1989 mailing-list posting of <code>elect-mbuf.el</code> and credits Lennart Borgman's July 2005 suggestion (cycling should respect the current input, and highlight the current candidate in <code>*Completions*</code>) as the trigger for the rewrite and rename.  Adams notes he "used the library this way for fifteen years without thinking much about this behavior," and offers that the name means "input cycles", "or because it's 'cool'."  The changelog records the first version of <code>icicles.el</code> on 2005-07-10.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.3" class="footnum" href="https://www.chiply.dev/#fnr.3" role="doc-backlink">3</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+MELPA removed all EmacsWiki-hosted packages in September 2017 (<a href="https://github.com/melpa/melpa/pull/5008">melpa/melpa PR #5008</a>) because a world-editable wiki is an unacceptably risky source for auto-installed code.  The <a href="https://github.com/radian-software/selectrum">Selectrum README</a> records this too: "Icicles is only available for manual download from EmacsWiki &#x2026; It has been removed from MELPA due to community consensus that this distribution mechanism has unacceptable security risks, but Drew has declined to migrate to any other distribution mechanism."
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.4" class="footnum" href="https://www.chiply.dev/#fnr.4" role="doc-backlink">4</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Sacha Chua's <a href="https://sachachua.com/blog/2018/09/interview-with-thierry-volpiatto/">interview with Thierry Volpiatto</a> (2018) provides a candid account of Helm's history.  Volpiatto describes being a mountain guide with no programming background, discovering Linux in 2006, and gradually becoming Helm's sole maintainer.  He also discusses the financial unsustainability of maintaining a package used by hundreds of thousands of users as a volunteer.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.5" class="footnum" href="https://www.chiply.dev/#fnr.5" role="doc-backlink">5</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Helm accumulated over 640,000 downloads on MELPA, making it the most downloaded package on the archive at its peak.  MELPA download counts are visible on the <a href="https://melpa.org/#/helm">MELPA package page</a>.  The figure is cumulative since MELPA began tracking downloads in 2013.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.6" class="footnum" href="https://www.chiply.dev/#fnr.6" role="doc-backlink">6</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Volpiatto's 2020 announcement (<a href="https://github.com/emacs-helm/helm/issues/2386">GitHub Issue #2386</a>) was definitive: "Helm development is now stopped, please don't send bug reports or feature request, you will have no answers."  The issue was locked to collaborators.  The <a href="https://news.ycombinator.com/item?id=24449883">Hacker News discussion</a> that followed highlights the difficulty of sustaining large open-source projects without institutional support.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.7" class="footnum" href="https://www.chiply.dev/#fnr.7" role="doc-backlink">7</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+The <code>ivy-read</code> signature can be inspected in <a href="https://github.com/abo-abo/swiper/blob/master/ivy.el">ivy.el</a> on GitHub.  The Selectrum README (<a href="https://github.com/radian-software/selectrum">radian-software/selectrum</a>) provides a detailed comparison of <code>ivy-read</code> with <code>completing-read</code> and explains why the deviation from the standard API created long-term maintainability problems.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.8" class="footnum" href="https://www.chiply.dev/#fnr.8" role="doc-backlink">8</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+McIlroy's articulation of the Unix philosophy appears in the Bell System Technical Journal's 1978 special issue on Unix (<a href="https://archive.org/details/bstj57-6-1899">available at archive.org</a>).  The full quote is: "Make each program do one thing well.  To do a new job, build afresh rather than complicate old programs by adding new 'features'."  See also Eric S. Raymond's <a href="http://www.catb.org/~esr/writings/taoup/html/ch01s06.html">The Art of Unix Programming</a>, Chapter 1, which elaborates on the philosophy's implications for software design.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.9" class="footnum" href="https://www.chiply.dev/#fnr.9" role="doc-backlink">9</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+The <code>completing-read</code> API is documented in the <a href="https://www.gnu.org/software/emacs/manual/html_node/elisp/Minibuffer-Completion.html">Emacs Lisp Reference Manual</a>.  The key design insight is that <code>completing-read</code> supports <i>programmatic completion tables</i> &#x2014; functions that can compute candidates lazily based on the current input &#x2014; which is essential for large or dynamic candidate sets like TRAMP hosts or LSP symbols.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.10" class="footnum" href="https://www.chiply.dev/#fnr.10" role="doc-backlink">10</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Emacs's completion styles system is documented in the <a href="https://www.gnu.org/software/emacs/manual/html_node/emacs/Completion-Styles.html">GNU Emacs Manual</a>.  The variable <code>completion-styles</code> controls which matching strategies are tried, in order, until one produces results.  The <code>completion-category-overrides</code> variable allows per-category customization, so file completion can use <code>partial-completion</code> while <code>M-x</code> uses <code>orderless</code>.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.11" class="footnum" href="https://www.chiply.dev/#fnr.11" role="doc-backlink">11</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+ivy-rich (<a href="https://github.com/Yevgnen/ivy-rich">Yevgnen/ivy-rich</a>) was a popular Ivy extension that added columns of information to Ivy completion candidates &#x2014; essentially the same concept as Marginalia.  The key limitation was that it was structurally coupled to Ivy: if you switched away from Ivy, you lost your annotations.  Marginalia solves the same problem through the standard <code>annotation-function</code> API, making it framework-agnostic.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.12" class="footnum" href="https://www.chiply.dev/#fnr.12" role="doc-backlink">12</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+This characterization comes from Karthinks's <a href="https://karthinks.com/software/fifteen-ways-to-use-embark/">"Fifteen Ways to Use Embark"</a>, one of the most comprehensive third-party guides to the package.  The post demonstrates workflows that were impossible or impractical before Embark: acting on multiple candidates simultaneously, exporting completion results into native Emacs modes, and switching commands mid-stream without losing context.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.13" class="footnum" href="https://www.chiply.dev/#fnr.13" role="doc-backlink">13</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Company-mode (<a href="https://github.com/company-mode/company-mode">company-mode/company-mode</a>) was created by Nikolaj Schumacher in 2009 and has been maintained by Dmitry Gutov since 2013.  It remains actively maintained with ~2,300 GitHub stars.  The architectural critique here is specific to the backend API: <code>company-backends</code> is a separate protocol from <code>completion-at-point-functions</code>, which means backends written for Company don't work with other completion UIs, and vice versa.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.14" class="footnum" href="https://www.chiply.dev/#fnr.14" role="doc-backlink">14</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+The Doom Emacs Corfu module was merged in <a href="https://github.com/doomemacs/doomemacs/pull/7002">PR #7002</a> in March 2024.  The <a href="https://discourse.doomemacs.org/t/new-completion-corfu-module/2685">Discourse discussion</a> explains the rationale: Corfu aligns with Emacs's native completion infrastructure, while Company's proprietary API creates friction with the rest of the modern completion stack.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.15" class="footnum" href="https://www.chiply.dev/#fnr.15" role="doc-backlink">15</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Doom Emacs's completion modules are documented at <a href="https://docs.doomemacs.org/v21.12/modules/completion/vertico/">docs.doomemacs.org</a>.  The Vertico module includes pre-configured integration with Orderless, Marginalia, Consult, and Embark.  The older Ivy and Helm modules remain available but are no longer the recommended default.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.16" class="footnum" href="https://www.chiply.dev/#fnr.16" role="doc-backlink">16</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Notable guides recommending the modular stack include: Martin Fowler's <a href="https://martinfowler.com/articles/2024-emacs-completion.html">"Improving my Emacs experience with completion"</a> (2024), which documents his switch to the Vertico ecosystem; the <a href="https://jneidel.com/guide/emacs-completion/">"Guide to Modern Emacs Completion"</a> by Jonathan Neidel, which walks through the full Vertico/Corfu stack; and Kristoffer Balintona's multi-part <a href="https://kristofferbalintona.me/posts/202202211546/">"Vertico, Marginalia, All-the-icons-completion, and Orderless"</a> series (2022).
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.17" class="footnum" href="https://www.chiply.dev/#fnr.17" role="doc-backlink">17</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Protesilaos Stavrou's <a href="https://protesilaos.com/codelog/2024-02-17-emacs-modern-minibuffer-packages/">"Emacs: modern minibuffer packages (Vertico, Consult, etc.)"</a> is a ~44 minute video demonstrating the full stack.  Stavrou is also the author of <a href="https://elpa.gnu.org/packages/mct.html">Mct</a> (Minibuffer and Completions in Tandem), an alternative approach that reuses the built-in <code>*Completions*</code> buffer with automatic updates.  His recommendation of Vertico <i>despite</i> having written a competing package speaks to the strength of the ecosystem.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.18" class="footnum" href="https://www.chiply.dev/#fnr.18" role="doc-backlink">18</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+System Crafters' <a href="https://systemcrafters.net/emacs-tips/streamline-completions-with-vertico/">"Streamline Your Emacs Completions with Vertico"</a> and the companion video "<a href="https://www.youtube.com/watch?v=J0OaRy85MOo">Replacing Ivy and Counsel with Vertico and Consult</a>" (May 2021) were early catalysts for community adoption.  David Wilson (System Crafters) documented his own migration from Ivy and provided configuration examples that became widely copied.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.19" class="footnum" href="https://www.chiply.dev/#fnr.19" role="doc-backlink">19</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+The pattern of monoliths giving way to composable architectures is well-documented in software engineering.  Fred Brooks described the "second system effect" in <i>The Mythical Man-Month</i> (1975), where the follow-up to a successful lean system tends to be an overdesigned monolith.  More recently, the microservices movement explicitly applies the Unix philosophy to distributed systems &#x2014; with <a href="https://martinfowler.com/articles/microservices.html">similar trade-offs</a> around discovery cost, operational complexity, and distributed debugging.
+</p></div></div>
+
+
+</div>
+</div>

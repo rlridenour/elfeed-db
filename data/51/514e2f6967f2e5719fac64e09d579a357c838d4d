@@ -1,0 +1,745 @@
+
+
+<div id="outline-container-about" class="outline-2">
+<h2 id="about"><span class="section-number-2">1.</span> About&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="typing">typing</span>&#xa0;<span class="education">education</span></span></h2>
+<div class="outline-text-2" id="text-about">
+
+<div id="orga54fd49" class="figure">
+<p><img src="https://www.chiply.dev/images/touchtype-banner.jpeg" alt="touchtype-banner.jpeg" />
+</p>
+<p><span class="figure-number">Figure 1: </span>JPEG produced with <a href="https://openai.com/index/introducing-4o-image-generation/">DALL-E 4o</a></p>
+</div>
+
+<p>
+There are plenty of typing tutors on the web.  <a href="https://www.keybr.com/">keybr.com</a> is one of the best, a progressive trainer that unlocks keys one at a time as your speed and accuracy improve.  But it runs in a browser, and if you spend most of your day in Emacs, context-switching to a browser tab for typing practice is enough friction to skip it entirely.  <a href="https://github.com/chiply/touchtype">touchtype</a> brings that progressive training model into Emacs, along with 12 additional training modes, detailed statistics, and support for alternative keyboard layouts.
+</p>
+</div>
+</div>
+<div id="outline-container-why-emacs" class="outline-2">
+<h2 id="why-emacs"><span class="section-number-2">2.</span> Why Build a Typing Tutor in Emacs&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="motivation">motivation</span></span></h2>
+<div class="outline-text-2" id="text-why-emacs">
+<p>
+The obvious question.  There are two practical answers.
+</p>
+
+<p>
+First, <i>friction kills habits</i>.  If practicing typing requires opening a browser, navigating to a URL, and breaking your editing flow, you'll do it less.  An <code>M-x touchtype</code> that's always one command away makes it trivially easy to slot in a quick session between tasks.
+</p>
+
+<blockquote class="pull-quote pull-right">
+<p>
+An <code>M-x touchtype</code> that's always one command away makes it trivially easy to slot in a quick session between tasks.
+</p>
+</blockquote>
+
+<p>
+Second, <i>Emacs users type Emacs</i>.  A web-based trainer gives you prose and maybe some generic code snippets.  touchtype has a dedicated code mode with 42 real snippets across 8 languages (Python, Rust, Go, JavaScript, TypeScript, Emacs Lisp, Shell, SQL, C), and it respects your Emacs keybindings.  Backspace, word-delete (<code>M-DEL</code>, <code>C-backspace</code>), and even Evil mode bindings all work as expected.  You're practicing in the same environment you'll be typing in.
+</p>
+</div>
+</div>
+<div id="outline-container-progressive-training" class="outline-2">
+<h2 id="progressive-training"><span class="section-number-2">3.</span> Progressive Training&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="algorithm">algorithm</span></span></h2>
+<div class="outline-text-2" id="text-progressive-training">
+<p>
+Progressive mode is the flagship training mode, directly inspired by keybr.com.  It starts you on just two keys, <code>f</code> and <code>j</code>, the home-row index fingers.  You practice pseudo-words made from those two characters until your speed and accuracy cross a confidence threshold, then a third key unlocks.  Then a fourth.  You work through the entire keyboard one key at a time, in an order that spirals outward from the home row.
+</p>
+</div>
+<div id="outline-container-confidence-scoring" class="outline-3">
+<h3 id="confidence-scoring"><span class="section-number-3">3.1.</span> Confidence Scoring</h3>
+<div class="outline-text-3" id="text-confidence-scoring">
+<p>
+Each key has a confidence score between 0.0 and 1.0, calculated from both speed and accuracy:
+</p>
+
+<pre class="example" id="org85c9484">
+target_ms        = 60000 / (target_wpm * 5)
+avg_ms           = total_ms / hits
+speed_confidence = min(1.0, target_ms / avg_ms)
+accuracy         = hits / (hits + misses)
+confidence       = accuracy * speed_confidence
+</pre>
+
+<p>
+Both dimensions must be high for full confidence.  A key you type quickly but inaccurately won't unlock the next one, and neither will a key you type accurately but slowly.  The unlock threshold is <code>touchtype-unlock-threshold</code> (default: 0.80).
+</p>
+
+<p>
+A new key unlocks only when <i>every</i> currently unlocked key meets the threshold.  This prevents rushing: you can't advance by nailing the new key while your old keys decay.
+</p>
+</div>
+</div>
+<div id="outline-container-pseudo-word-generation" class="outline-3">
+<h3 id="pseudo-word-generation"><span class="section-number-3">3.2.</span> Pseudo-Word Generation</h3>
+<div class="outline-text-3" id="text-pseudo-word-generation">
+<p>
+touchtype generates practice words using an English bigram frequency table, a 26x26 matrix of character transition weights.  Generation works as a weighted random walk:
+</p>
+
+<ol class="org-ol">
+<li>Pick a starting character, weighted by total outgoing bigram frequency.</li>
+<li>Sample the next character from that character's bigram row, filtered to the currently allowed alphabet.</li>
+<li>Terminate with probability that increases exponentially with word length (naturally producing 4-7 character words).</li>
+<li>Inject the focused character (the most recently unlocked key) at a random position with 40% probability.</li>
+</ol>
+
+<p>
+This produces words that <i>feel</i> like English, they follow natural letter patterns, even though they aren't real words.  The focused character injection ensures you get enough practice on new keys without making every word feel artificial.
+</p>
+</div>
+</div>
+<div id="outline-container-focus-rotation" class="outline-3">
+<h3 id="focus-rotation"><span class="section-number-3">3.3.</span> Focus Character Rotation</h3>
+<div class="outline-text-3" id="text-focus-rotation">
+<p>
+After each line, touchtype picks a "focus character" to emphasize:
+</p>
+<ul class="org-ul">
+<li>70% of the time: the most recently unlocked key (deliberate practice on the new key).</li>
+<li>30% of the time: a random key below the confidence threshold (remediation for weak keys).</li>
+</ul>
+
+<p>
+This rotation ensures that newly unlocked keys get concentrated practice while weak older keys aren't forgotten.
+</p>
+</div>
+</div>
+<div id="outline-container-unlock-orders" class="outline-3">
+<h3 id="unlock-orders"><span class="section-number-3">3.4.</span> Unlock Orders by Layout</h3>
+<div class="outline-text-3" id="text-unlock-orders">
+<p>
+The unlock order depends on your keyboard layout, spiraling outward from the home row by English letter frequency:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Layout</th>
+<th scope="col" class="org-left">Order</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">QWERTY</td>
+<td class="org-left"><code>fjdkslahetniourGcmpbywvxqz</code></td>
+</tr>
+
+<tr>
+<td class="org-left">Dvorak</td>
+<td class="org-left"><code>uhetonasidrljgcmfpbkwvyxqz</code></td>
+</tr>
+
+<tr>
+<td class="org-left">Colemak</td>
+<td class="org-left"><code>neiostahrdlufywpgmcbkvxjqz</code></td>
+</tr>
+
+<tr>
+<td class="org-left">Workman</td>
+<td class="org-left"><code>nehtosaidrljgcmfpbkwvyxqz</code></td>
+</tr>
+
+<tr>
+<td class="org-left">Custom</td>
+<td class="org-left">User-provided via <code>touchtype-custom-unlock-order</code></td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>
+<div id="outline-container-training-modes" class="outline-2">
+<h2 id="training-modes"><span class="section-number-2">4.</span> Training Modes&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="modes">modes</span></span></h2>
+<div class="outline-text-2" id="text-training-modes">
+<p>
+touchtype has 13 training modes.  Progressive is the headline, but the others cover different practice needs.
+</p>
+</div>
+<div id="outline-container-word-based-modes" class="outline-3">
+<h3 id="word-based-modes"><span class="section-number-3">4.1.</span> Word-Based Modes</h3>
+<div class="outline-text-3" id="text-word-based-modes">
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Mode</th>
+<th scope="col" class="org-left">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><b>Progressive</b></td>
+<td class="org-left">Keys unlock one-at-a-time; pseudo-words from unlocked alphabet</td>
+</tr>
+
+<tr>
+<td class="org-left"><b>Full Words</b></td>
+<td class="org-left">4,258 real English words, filtered to unlocked keys</td>
+</tr>
+
+<tr>
+<td class="org-left"><b>Common Words</b></td>
+<td class="org-left">Top N most frequent words (default: 100)</td>
+</tr>
+
+<tr>
+<td class="org-left"><b>Letters</b></td>
+<td class="org-left">All 26 lowercase letters, pseudo-words from full alphabet</td>
+</tr>
+
+<tr>
+<td class="org-left"><b>Letters + Numbers</b></td>
+<td class="org-left">Full alphabet + digits 0-9</td>
+</tr>
+
+<tr>
+<td class="org-left"><b>Letters + Numbers + Symbols</b></td>
+<td class="org-left">+ punctuation: <code>.,;'!?-</code></td>
+</tr>
+
+<tr>
+<td class="org-left"><b>Custom</b></td>
+<td class="org-left">User-provided text (prompt, region, or buffer)</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<div id="outline-container-ngram-drills" class="outline-3">
+<h3 id="ngram-drills"><span class="section-number-3">4.2.</span> N-gram Drills</h3>
+<div class="outline-text-3" id="text-ngram-drills">
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Mode</th>
+<th scope="col" class="org-left">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><b>Bigram Drill</b></td>
+<td class="org-left">100 common English bigrams, repeated on a line</td>
+</tr>
+
+<tr>
+<td class="org-left"><b>Trigram Drill</b></td>
+<td class="org-left">100 common English trigrams</td>
+</tr>
+
+<tr>
+<td class="org-left"><b>Tetragram Drill</b></td>
+<td class="org-left">100 common English tetragrams</td>
+</tr>
+
+<tr>
+<td class="org-left"><b>N-gram Mixed</b></td>
+<td class="org-left">Random mix of bi/tri/tetragrams per line</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Each drill isolates a specific motor pattern.  Bigram drills target two-finger transitions (<code>th</code>, <code>he</code>, <code>in</code>).  Tetragram drills build four-character muscle memory for common word fragments (<code>tion</code>, <code>ight</code>, <code>that</code>).
+</p>
+</div>
+</div>
+<div id="outline-container-special-modes" class="outline-3">
+<h3 id="special-modes"><span class="section-number-3">4.3.</span> Special Modes</h3>
+<div class="outline-text-3" id="text-special-modes">
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Mode</th>
+<th scope="col" class="org-left">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><b>Narrative</b></td>
+<td class="org-left">Random passages from 20 Project Gutenberg classics (cached locally)</td>
+</tr>
+
+<tr>
+<td class="org-left"><b>Code</b></td>
+<td class="org-left">42 real code snippets across 8 languages</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Narrative mode downloads and caches books from Project Gutenberg, then serves random 400-character passages that land on word boundaries.  The book list includes <i>Pride and Prejudice</i>, <i>Alice's Adventures in Wonderland</i>, <i>Sherlock Holmes</i>, <i>Frankenstein</i>, <i>Moby Dick</i>, and 15 others.  You can add any valid Gutenberg ID to <code>touchtype-narrative-book-list</code>.
+</p>
+
+<p>
+Code mode draws from a curated set of snippets: Python (8), Rust (7), Go (5), JavaScript/TypeScript (6), Emacs Lisp (4), Shell (4), SQL (4), and C (5).  It includes the full printable ASCII range (chars 32-126), so you practice brackets, operators, and indentation, not just alphanumerics.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-session-experience" class="outline-2">
+<h2 id="session-experience"><span class="section-number-2">5.</span> The Session Experience&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="interface">interface</span></span></h2>
+<div class="outline-text-2" id="text-session-experience">
+<p>
+A touchtype session runs in a dedicated buffer with a clean, distraction-free layout:
+</p>
+
+<pre class="example" id="orgd4430e3">
+                        (blank padding, ~1/3 screen height)
+
+already typed line      (completed: purple=correct, red=wrong)
+already typed line
+
+current target text_    (active: gray=untyped, purple=correct, red=wrong)
+
+upcoming preview text   (preview lines, gray, read-only)
+upcoming preview text
+
+Net: 42  Gross: 45  Acc: 96%  Consistency: 85%
+Time: 1:23  Words: 15/30  Corrections: 3  Mode: progressive  Keys: fjdksl
+</pre>
+
+<p>
+Completed lines scroll up above the active line.  Preview lines (configurable via <code>touchtype-preview-lines</code>, default: 2) let you read ahead.  The status line at the bottom updates live with net/gross WPM, accuracy, consistency, elapsed time, word count, correction count, current mode, and (in progressive mode) the unlocked key set.
+</p>
+</div>
+<div id="outline-container-pace-caret" class="outline-3">
+<h3 id="pace-caret"><span class="section-number-3">5.1.</span> Pace Caret</h3>
+<div class="outline-text-3" id="text-pace-caret">
+<p>
+Enable <code>touchtype-pace-caret</code> to show a ghost cursor that moves at your target WPM.  It's a visual indicator of whether you're ahead of or behind your target pace, without the pressure of a countdown timer.
+</p>
+</div>
+</div>
+<div id="outline-container-session-types" class="outline-3">
+<h3 id="session-types"><span class="section-number-3">5.2.</span> Session Types</h3>
+<div class="outline-text-3" id="text-session-types">
+<p>
+Sessions can be word-count based or timed:
+</p>
+
+<ul class="org-ul">
+<li><b>Word-count</b>: Default 30 words.  Presets: short (15), medium (30), long (60), marathon (120).  Set with <code>M-x touchtype-set-session-length</code> or a <code>C-u N</code> prefix argument.</li>
+<li><b>Timed</b>: Default 60 seconds via <code>M-x touchtype-timed</code>.  The timer starts on your first keypress, not when the buffer opens.  Idle gaps longer than <code>touchtype-idle-threshold</code> (default: 10 seconds) are excluded from WPM calculations.</li>
+</ul>
+</div>
+</div>
+</div>
+<div id="outline-container-demo-progressive" class="outline-2">
+<h2 id="demo-progressive"><span class="section-number-2">6.</span> Demo: Progressive Session&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="demonstration">demonstration</span></span></h2>
+<div class="outline-text-2" id="text-demo-progressive">
+<p>
+A progressive session from start to key unlock.
+</p>
+
+<video src="https://www.chiply.dev/videos/touchtype-progressive.mp4" data-interactive-video>
+</video>
+</div>
+</div>
+<div id="outline-container-demo-narrative" class="outline-2">
+<h2 id="demo-narrative"><span class="section-number-2">7.</span> Demo: Narrative Mode&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="demonstration">demonstration</span></span></h2>
+<div class="outline-text-2" id="text-demo-narrative">
+<p>
+Typing a passage from a Project Gutenberg classic.
+</p>
+
+<video src="https://www.chiply.dev/videos/touchtype-narrative.mp4" data-interactive-video>
+</video>
+</div>
+</div>
+<div id="outline-container-demo-code" class="outline-2">
+<h2 id="demo-code"><span class="section-number-2">8.</span> Demo: Code Mode&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="demonstration">demonstration</span></span></h2>
+<div class="outline-text-2" id="text-demo-code">
+<p>
+Practicing a Rust code snippet with brackets, operators, and indentation.
+</p>
+
+<video src="https://www.chiply.dev/videos/touchtype-code.mp4" data-interactive-video>
+</video>
+</div>
+</div>
+<div id="outline-container-error-modes" class="outline-2">
+<h2 id="error-modes"><span class="section-number-2">9.</span> Error Modes&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="configuration">configuration</span></span></h2>
+<div class="outline-text-2" id="text-error-modes">
+<p>
+touchtype offers three error behaviors, controlled by <code>touchtype-error-mode</code>:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Mode</th>
+<th scope="col" class="org-left">Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><b>Normal</b></td>
+<td class="org-left">Errors highlighted in red but cursor advances.  Backspace to correct or continue.</td>
+</tr>
+
+<tr>
+<td class="org-left"><b>Stop on Letter</b></td>
+<td class="org-left">Cursor won't advance until the correct character is typed.  Forces immediate correction.</td>
+</tr>
+
+<tr>
+<td class="org-left"><b>Stop on Word</b></td>
+<td class="org-left">Cursor advances within a word, but you can't cross the word boundary (space) until all errors in the current word are corrected via backspace.</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Normal mode is the default and matches how most typing tests work.  Stop-on-letter is the most strict, useful for building accuracy at the expense of speed.  Stop-on-word is a middle ground that lets you attempt the whole word before requiring corrections.
+</p>
+</div>
+</div>
+<div id="outline-container-session-end-summary" class="outline-2">
+<h2 id="session-end-summary"><span class="section-number-2">10.</span> Session End Summary&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="statistics">statistics</span></span></h2>
+<div class="outline-text-2" id="text-session-end-summary">
+<p>
+When a session ends, touchtype displays a comprehensive summary with expandable sections:
+</p>
+</div>
+<div id="outline-container-speed-accuracy" class="outline-3">
+<h3 id="speed-accuracy"><span class="section-number-3">10.1.</span> Speed and Accuracy</h3>
+<div class="outline-text-3" id="text-speed-accuracy">
+<ul class="org-ul">
+<li><b>Net WPM</b>: <code>(total_chars / 5 - uncorrected_errors) / minutes</code></li>
+<li><b>Gross WPM</b>: <code>(total_chars / 5) / minutes</code></li>
+<li><b>Net/Gross CPM</b>: Characters per minute (<code>wpm * 5</code>)</li>
+<li><b>Accuracy</b>: Percentage, ignoring corrected mistakes</li>
+<li><b>Raw Accuracy</b>: True first-attempt accuracy, including corrections in the denominator</li>
+</ul>
+</div>
+</div>
+<div id="outline-container-session-metrics" class="outline-3">
+<h3 id="session-metrics"><span class="section-number-3">10.2.</span> Session Metrics</h3>
+<div class="outline-text-3" id="text-session-metrics">
+<ul class="org-ul">
+<li><b>Time</b>: Elapsed excluding idle periods (<code>mm:ss</code>)</li>
+<li><b>Characters</b>: Total keypresses including errors</li>
+<li><b>Corrections</b>: Backspace count</li>
+<li><b>Uncorrected Errors</b>: Mistakes left unfixed</li>
+<li><b>Consistency</b>: Coefficient of variation of per-line WPM, subtracted from 100%</li>
+<li><b>WPM Sparkline</b>: A Unicode bar chart (<code>▁▂▃▄▅▆▇█</code>) showing per-line WPM with min-max range</li>
+<li><b>Streak</b>: Current daily practice streak</li>
+<li><b>Total Time</b>: Cumulative across all sessions</li>
+</ul>
+</div>
+</div>
+<div id="outline-container-expandable-sections" class="outline-3">
+<h3 id="expandable-sections"><span class="section-number-3">10.3.</span> Expandable Weak Sections</h3>
+<div class="outline-text-3" id="text-expandable-sections">
+<p>
+The summary includes collapsible sections for your weakest letters, bigrams, trigrams, and tetragrams.  Press <code>RET</code> on any section header to expand it.  Weakest letters show the top 10 by confidence (expandable to all 26).  N-gram sections show the top 5, expandable to 50.  This tells you exactly what to focus on in your next session.
+</p>
+
+<p>
+If you set a new personal best for that mode's net WPM, a banner announces it.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-demo-stats" class="outline-2">
+<h2 id="demo-stats"><span class="section-number-2">11.</span> Demo: Statistics View&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="demonstration">demonstration</span></span></h2>
+<div class="outline-text-2" id="text-demo-stats">
+<p>
+The full statistics view with trends and per-letter confidence.
+</p>
+
+<video src="https://www.chiply.dev/videos/touchtype-stats.mp4" data-interactive-video>
+</video>
+</div>
+</div>
+<div id="outline-container-statistics-persistence" class="outline-2">
+<h2 id="statistics-persistence"><span class="section-number-2">12.</span> Statistics and Persistence&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="statistics">statistics</span></span></h2>
+<div class="outline-text-2" id="text-statistics-persistence">
+<p>
+<code>M-x touchtype-stats-view</code> shows a comprehensive dashboard:
+</p>
+
+<ul class="org-ul">
+<li><b>Overall summary</b>: Total sessions, total words, average WPM, average accuracy, streak, cumulative practice time.</li>
+<li><b>Per-letter confidence chart</b>: All 26 letters sorted weakest-to-strongest with a visual bar chart (20 characters wide, 0.0-1.0 scale).</li>
+<li><b>Weakest bigrams</b>: Top 10 (minimum 5 hits) with confidence bars.</li>
+<li><b>Weakest trigrams and tetragrams</b>: Top 10 each.</li>
+<li><b>WPM trend</b>: Last N sessions with direction indicator (<code>^</code> improving, <code>v</code> declining, <code>-</code> stable).</li>
+<li><b>Accuracy trend</b>: Same format.</li>
+<li><b>Session history</b>: Tabular format with date, WPM, accuracy, mode, word count.</li>
+<li><b>Personal bests</b>: Best WPM and accuracy per mode.</li>
+</ul>
+
+<p>
+All statistics persist to <code>~/.emacs.d/touchtype-stats.el</code> as s-expressions.  The file is auto-created on first use.
+</p>
+</div>
+<div id="outline-container-export" class="outline-3">
+<h3 id="export"><span class="section-number-3">12.1.</span> Export</h3>
+<div class="outline-text-3" id="text-export">
+<p>
+<code>M-x touchtype-export</code> writes your data to JSON or CSV.  The JSON export includes sessions, per-letter stats with confidence scores, streak, and total practice time.  The CSV export is a simple table of sessions (date, WPM, accuracy, mode, words).
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-customization-reference" class="outline-2">
+<h2 id="customization-reference"><span class="section-number-2">13.</span> Customization Reference&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="configuration">configuration</span></span></h2>
+<div class="outline-text-2" id="text-customization-reference">
+</div>
+<div id="outline-container-training-params" class="outline-3">
+<h3 id="training-params"><span class="section-number-3">13.1.</span> Training Parameters</h3>
+<div class="outline-text-3" id="text-training-params">
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-right" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Variable</th>
+<th scope="col" class="org-right">Default</th>
+<th scope="col" class="org-left">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>touchtype-target-wpm</code></td>
+<td class="org-right">40</td>
+<td class="org-left">Target WPM for confidence scoring</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>touchtype-unlock-threshold</code></td>
+<td class="org-right">0.80</td>
+<td class="org-left">Confidence threshold for key unlock</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>touchtype-session-length</code></td>
+<td class="org-right">30</td>
+<td class="org-left">Words per session</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>touchtype-session-duration</code></td>
+<td class="org-right">60</td>
+<td class="org-left">Seconds for timed sessions</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>touchtype-error-mode</code></td>
+<td class="org-right"><code>'normal</code></td>
+<td class="org-left">Error handling behavior</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>touchtype-idle-threshold</code></td>
+<td class="org-right">10</td>
+<td class="org-left">Seconds before gap excluded from WPM</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>touchtype-word-length-min</code></td>
+<td class="org-right">4</td>
+<td class="org-left">Minimum pseudo-word length</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>touchtype-word-length-max</code></td>
+<td class="org-right">8</td>
+<td class="org-left">Maximum pseudo-word length</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>touchtype-common-words-count</code></td>
+<td class="org-right">100</td>
+<td class="org-left">Top N words for common-words mode</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<div id="outline-container-display-params" class="outline-3">
+<h3 id="display-params"><span class="section-number-3">13.2.</span> Display</h3>
+<div class="outline-text-3" id="text-display-params">
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Variable</th>
+<th scope="col" class="org-left">Default</th>
+<th scope="col" class="org-left">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>touchtype-preview-lines</code></td>
+<td class="org-left">2</td>
+<td class="org-left">Preview lines shown below active</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>touchtype-pace-caret</code></td>
+<td class="org-left"><code>nil</code></td>
+<td class="org-left">Show ghost cursor at target WPM</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<div id="outline-container-layout-params" class="outline-3">
+<h3 id="layout-params"><span class="section-number-3">13.3.</span> Layout and Persistence</h3>
+<div class="outline-text-3" id="text-layout-params">
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Variable</th>
+<th scope="col" class="org-left">Default</th>
+<th scope="col" class="org-left">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>touchtype-keyboard-layout</code></td>
+<td class="org-left"><code>'qwerty</code></td>
+<td class="org-left">Layout (qwerty/dvorak/colemak/workman/custom)</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>touchtype-custom-unlock-order</code></td>
+<td class="org-left"><code>nil</code></td>
+<td class="org-left">Custom unlock order string</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>touchtype-stats-file</code></td>
+<td class="org-left"><code>~/.emacs.d/touchtype-stats.el</code></td>
+<td class="org-left">Statistics file path</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>touchtype-stats-history-length</code></td>
+<td class="org-left">20</td>
+<td class="org-left">Sessions retained for trends</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<div id="outline-container-narrative-params" class="outline-3">
+<h3 id="narrative-params"><span class="section-number-3">13.4.</span> Narrative Mode</h3>
+<div class="outline-text-3" id="text-narrative-params">
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Variable</th>
+<th scope="col" class="org-left">Default</th>
+<th scope="col" class="org-left">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>touchtype-narrative-cache-dir</code></td>
+<td class="org-left"><code>~/.emacs.d/touchtype/</code></td>
+<td class="org-left">Cache directory for books</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>touchtype-narrative-passage-chars</code></td>
+<td class="org-left">400</td>
+<td class="org-left">Characters per passage</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>touchtype-narrative-book-list</code></td>
+<td class="org-left">20 Gutenberg IDs</td>
+<td class="org-left">Books to sample from</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>
+<div id="outline-container-getting-started" class="outline-2">
+<h2 id="getting-started"><span class="section-number-2">14.</span> Getting Started&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="installation">installation</span></span></h2>
+<div class="outline-text-2" id="text-getting-started">
+<p>
+touchtype is on <a href="https://github.com/chiply/touchtype">GitHub</a>.  It requires Emacs 29.1+ with no external dependencies.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(use-package touchtype
+  :ensure (:host github :repo "chiply/touchtype"))
+</pre>
+</div>
+
+<p>
+Start with <code>M-x touchtype-progressive</code> for the flagship progressive mode, or <code>M-x touchtype</code> to pick a mode interactively.  Prefix any mode command with <code>C-u N</code> to set the session length (e.g., <code>C-u 60 M-x touchtype-progressive</code> for a 60-word session).  Check your progress with <code>M-x touchtype-stats-view</code> and export with <code>M-x touchtype-export</code>.
+</p>
+</div>
+</div>

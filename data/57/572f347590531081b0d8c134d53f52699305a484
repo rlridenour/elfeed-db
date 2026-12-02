@@ -1,0 +1,1608 @@
+
+
+<div id="outline-container-about" class="outline-2">
+<h2 id="about"><span class="section-number-2">1.</span> About&#xa0;&#xa0;&#xa0;<span class="tag"><span class="dataModelling">dataModelling</span>&#xa0;<span class="testing">testing</span>&#xa0;<span class="orgMode">orgMode</span>&#xa0;<span class="literateProgramming">literateProgramming</span></span></h2>
+<div class="outline-text-2" id="text-about">
+
+<div id="orgf29afdf" class="figure">
+<p><img src="https://www.chiply.dev/images/post-data-model-testing-banner.jpeg" alt="post-data-model-testing-banner.jpeg" />
+</p>
+<p><span class="figure-number">Figure 1: </span>JPEG produced with <a href="https://openai.com/index/introducing-4o-image-generation/">DALL-E 4o</a></p>
+</div>
+
+<p>
+Data models live everywhere in a modern system: function signatures, bounded-context boundaries, database schemas, event payloads on the wire, etc&#x2026;.  And for good reason &#x2013; the model isn't just a schema &#x2013; it's an executable specification of how the system works.  The criticality of data modelling has led to its ubiquity, and you will find a daunting proliferation of models throughout your software system, especially if you work in an enterprise where bias towards classic integration patterns urge developers to exhaustively model every payload and interface in the system. I call this the 'Model Everywhere Problem'.  
+</p>
+
+<p>
+But if models are so great, why is their pervasiveness a 'problem'?
+</p>
+
+<p>
+Consider that a modest data model &#x2013; a dozen fields, a few enums and optionals &#x2013; has thousands of structural states.  This set of a permissible instances is the model's 'state space', and large state spaces put demand on your testing suite (state space correlates with number of test cases).
+</p>
+
+<p>
+On every engineering team I've worked on, I've noticed that these state spaces are almost never tested exhaustively, and instead only a few hardcoded instances of a model's possible instance are used for testing.  Tragically, this causes avoidable issues once the production system begins processing real data with untested edge cases.  This a problematic testing gap, and this is why the state space of a model &#x2013; not just its happy path of a golden test instance &#x2013; is the right unit to reason about when you write tests.
+</p>
+
+<blockquote class="pull-quote pull-right">
+<p>
+[the state space] of a model &#x2013; not just its happy path &#x2013; is the right unit to reason about when you write tests.
+</p>
+</blockquote>
+
+<p>
+Using python as an example language, this post walks through a three-layer strategy that closes that gap, and &#x2013; importantly &#x2013; where each layer earns its keep and where it doesn't:
+</p>
+
+<ul class="org-ul">
+<li><b>Polyfactory</b> &#x2013; automates structural partition coverage (every enum value, every optional state) without exploding into a Cartesian product</li>
+<li><b>Hypothesis</b> &#x2013; probes value-level edge cases (boundary floats, unicode, NaN) with shrinking</li>
+<li><b>icontract</b> &#x2013; enforces cross-field invariants that types and serializable schemas can't express</li>
+</ul>
+
+<p>
+None of these tools are new.  Hypothesis has been around since 2013; the ideas behind icontract (Design by Contract) date to <a href="https://www.eiffel.org/doc/solutions/Design_by_Contract_and_Assertions">Eiffel in 1986</a>; equivalence partitioning and pairwise testing have been standard since <a href="https://onlinelibrary.wiley.com/doi/book/10.1002/9781119202486">Myers' <i>Art of Software Testing</i></a>.  The contribution in this blog post is the <b>layering pattern</b>: when to reach for which tool, applied to a real scientific data model.
+</p>
+
+<blockquote>
+<p>
+<b>Versions used in this post</b>: Python 3.11, Pydantic 2.x, Polyfactory 2.x, Hypothesis 6.x, icontract 2.x.
+</p>
+</blockquote>
+</div>
+</div>
+<div id="outline-container-the-combinatorial-explosion-problem" class="outline-2">
+<h2 id="the-combinatorial-explosion-problem"><span class="section-number-2">2.</span> The Combinatorial Explosion Problem&#xa0;&#xa0;&#xa0;<span class="tag"><span class="testing">testing</span>&#xa0;<span class="mathematics">mathematics</span></span></h2>
+<div class="outline-text-2" id="text-the-combinatorial-explosion-problem">
+<p>
+Even modest models have enormous structural state spaces.  Consider a realistic Pydantic model for a <a href="https://en.wikipedia.org/wiki/Spectroscopy">spectroscopy</a> reading:
+</p>
+</div>
+<div id="outline-container-growth-analysis" class="outline-3">
+<h3 id="growth-analysis"><span class="section-number-3">2.1.</span> Growth Analysis</h3>
+<div class="outline-text-3" id="text-growth-analysis">
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">class</span> <span style="color: #008858;">SpectroscopyReading</span><span style="color: #008858;">(</span>BaseModel<span style="color: #008858;">)</span>:
+    <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Required fields
+</span>    reading_id: <span style="color: #ba35af;">str</span>
+    instrument_id: <span style="color: #ba35af;">str</span>
+
+    <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Optional fields
+</span>    <span style="color: #1f77bb;">wavelength_nm</span>: <span style="color: #008858;">Optional</span><span style="color: #008858;">[</span><span style="color: #ba35af;">float</span><span style="color: #008858;">]</span> <span style="color: #202020;">=</span> <span style="color: #065fff;">None</span>
+    <span style="color: #1f77bb;">temperature_K</span>: <span style="color: #008858;">Optional</span><span style="color: #008858;">[</span><span style="color: #ba35af;">float</span><span style="color: #008858;">]</span> <span style="color: #202020;">=</span> <span style="color: #065fff;">None</span>
+    <span style="color: #1f77bb;">pressure_atm</span>: <span style="color: #008858;">Optional</span><span style="color: #008858;">[</span><span style="color: #ba35af;">float</span><span style="color: #008858;">]</span> <span style="color: #202020;">=</span> <span style="color: #065fff;">None</span>
+    <span style="color: #1f77bb;">notes</span>: <span style="color: #008858;">Optional</span><span style="color: #008858;">[</span><span style="color: #ba35af;">str</span><span style="color: #008858;">]</span> <span style="color: #202020;">=</span> <span style="color: #065fff;">None</span>
+
+    <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Enums
+</span>    <span style="color: #1f77bb;">sample_type</span>: <span style="color: #008858;">SampleType</span> <span style="color: #202020;">=</span> SampleType.EXPERIMENTAL  <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">3 values
+</span>    <span style="color: #1f77bb;">status</span>: <span style="color: #008858;">ReadingStatus</span> <span style="color: #202020;">=</span> ReadingStatus.PENDING  <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">4 values: PENDING, VALIDATED, FLAGGED, REJECTED
+</span>    <span style="color: #1f77bb;">instrument_mode</span>: <span style="color: #008858;">InstrumentMode</span> <span style="color: #202020;">=</span> InstrumentMode.STANDARD  <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">5 values: STANDARD, HIGH_RES, FAST, CALIBRATION, DIAGNOSTIC
+</span>
+    <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Booleans
+</span>    <span style="color: #1f77bb;">is_validated</span>: <span style="color: #ba35af;">bool</span> <span style="color: #202020;">=</span> <span style="color: #065fff;">True</span>
+    <span style="color: #1f77bb;">requires_review</span>: <span style="color: #ba35af;">bool</span> <span style="color: #202020;">=</span> <span style="color: #065fff;">False</span>
+    <span style="color: #1f77bb;">is_replicate</span>: <span style="color: #ba35af;">bool</span> <span style="color: #202020;">=</span> <span style="color: #065fff;">False</span>
+</pre>
+</div>
+
+<p>
+Now let's compute the combinations:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-right" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Field</th>
+<th scope="col" class="org-right">States</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">reading_id</td>
+<td class="org-right">1</td>
+</tr>
+
+<tr>
+<td class="org-left">instrument_id</td>
+<td class="org-right">1</td>
+</tr>
+
+<tr>
+<td class="org-left">wavelength_nm</td>
+<td class="org-right">2</td>
+</tr>
+
+<tr>
+<td class="org-left">temperature_K</td>
+<td class="org-right">2</td>
+</tr>
+
+<tr>
+<td class="org-left">pressure_atm</td>
+<td class="org-right">2</td>
+</tr>
+
+<tr>
+<td class="org-left">notes</td>
+<td class="org-right">2</td>
+</tr>
+
+<tr>
+<td class="org-left">sample_type</td>
+<td class="org-right">3</td>
+</tr>
+
+<tr>
+<td class="org-left">status</td>
+<td class="org-right">4</td>
+</tr>
+
+<tr>
+<td class="org-left">instrument_mode</td>
+<td class="org-right">5</td>
+</tr>
+
+<tr>
+<td class="org-left">is_validated</td>
+<td class="org-right">2</td>
+</tr>
+
+<tr>
+<td class="org-left">requires_review</td>
+<td class="org-right">2</td>
+</tr>
+
+<tr>
+<td class="org-left">is_replicate</td>
+<td class="org-right">2</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+\[
+\text{Combinations} = 1 \times 1 \times 2^4 \times 3 \times 4 \times 5 \times 2^3 = 16 \times 60 \times 8 = 7,680
+\]
+</p>
+
+<p>
+A handful of realistic fields produces 7,680 combinations.  And this is just <i>structural</i> &#x2013; we haven't even considered value-level edge cases (negative wavelengths, sub-absolute-zero temperatures, NaN concentrations) yet.
+</p>
+</div>
+</div>
+<div id="outline-container-nobody-tests-the-cartesian-product" class="outline-3">
+<h3 id="nobody-tests-the-cartesian-product"><span class="section-number-3">2.2.</span> A Caveat: Nobody Tests the Cartesian Product</h3>
+<div class="outline-text-3" id="text-nobody-tests-the-cartesian-product">
+<blockquote class="pull-quote pull-right">
+<p>
+Each tool answers a question the previous one couldn't.
+</p>
+</blockquote>
+
+<p>
+Before going further, the obvious objection: 7,680 combinations is not 7,680 <i>tests you need to write</i>.  Equivalence partitioning (Myers, 1979) and combinatorial / pairwise testing (<a href="https://www.nist.gov/programs-projects/combinatorial-testing">NIST has decades of work on $t$-way coverage</a>) tell us that most "combinations" share a code path, and that 1-way and 2-way coverage catch the overwhelming majority of interaction bugs.  The 7,680 number is the <b>state space</b> a tester has to <i>reason about</i>, not the number of cases to enumerate.
+</p>
+
+<p>
+The point of the tools below is not brute force.  Polyfactory's <code>coverage()</code> is essentially automated 1-way (every value of every field is exercised once); Hypothesis adds value-level probing where partition boundaries actually matter; icontract adds the cross-field rules that no equivalence partition can express.  Each tool answers a question the previous one couldn't.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-property-based-testing-with-polyfactory" class="outline-2">
+<h2 id="property-based-testing-with-polyfactory"><span class="section-number-2">3.</span> Property-Based Testing with Polyfactory&#xa0;&#xa0;&#xa0;<span class="tag"><span class="testing">testing</span>&#xa0;<span class="polyfactory">polyfactory</span></span></h2>
+<div class="outline-text-2" id="text-property-based-testing-with-polyfactory">
+<p>
+<a href="https://polyfactory.litestar.dev/">Polyfactory</a> is a library that generates mock data from Pydantic models (and other schemas).  Instead of hand-writing test fixtures, you define a factory and let polyfactory generate valid instances.
+</p>
+</div>
+<div id="outline-container-basic-usage--the-build-method" class="outline-3">
+<h3 id="basic-usage--the-build-method"><span class="section-number-3">3.1.</span> Basic Usage: The Build Method</h3>
+<div class="outline-text-3" id="text-basic-usage--the-build-method">
+<p>
+The <code>build()</code> method creates a single instance with randomly generated values that satisfy your model's constraints:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">from</span> polyfactory.factories.pydantic_factory <span style="color: #6052cf;">import</span> ModelFactory
+<span style="color: #6052cf;">from</span> pydantic <span style="color: #6052cf;">import</span> BaseModel
+<span style="color: #6052cf;">from</span> typing <span style="color: #6052cf;">import</span> Optional
+<span style="color: #6052cf;">from</span> enum <span style="color: #6052cf;">import</span> Enum
+
+<span style="color: #6052cf;">class</span> <span style="color: #008858;">SampleType</span><span style="color: #008858;">(</span><span style="color: #ba35af;">str</span>, Enum<span style="color: #008858;">)</span>:
+    <span style="color: #1f77bb;">CONTROL</span> <span style="color: #202020;">=</span> <span style="color: #4250ef;">"control"</span>
+    <span style="color: #1f77bb;">EXPERIMENTAL</span> <span style="color: #202020;">=</span> <span style="color: #4250ef;">"experimental"</span>
+    <span style="color: #1f77bb;">CALIBRATION</span> <span style="color: #202020;">=</span> <span style="color: #4250ef;">"calibration"</span>
+
+<span style="color: #6052cf;">class</span> <span style="color: #008858;">Sample</span><span style="color: #008858;">(</span>BaseModel<span style="color: #008858;">)</span>:
+    sample_id: <span style="color: #ba35af;">str</span>
+    experiment_id: <span style="color: #ba35af;">str</span>
+    <span style="color: #1f77bb;">concentration_mM</span>: <span style="color: #008858;">Optional</span><span style="color: #008858;">[</span><span style="color: #ba35af;">float</span><span style="color: #008858;">]</span> <span style="color: #202020;">=</span> <span style="color: #065fff;">None</span>
+    <span style="color: #1f77bb;">sample_type</span>: <span style="color: #008858;">SampleType</span> <span style="color: #202020;">=</span> SampleType.EXPERIMENTAL
+    <span style="color: #1f77bb;">is_validated</span>: <span style="color: #ba35af;">bool</span> <span style="color: #202020;">=</span> <span style="color: #065fff;">True</span>
+
+<span style="color: #6052cf;">class</span> <span style="color: #008858;">SampleFactory</span><span style="color: #008858;">(</span>ModelFactory<span style="color: #008858;">)</span>:
+    <span style="color: #1f77bb;">__model__</span> <span style="color: #202020;">=</span> Sample
+
+<span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Generate a random valid sample
+</span><span style="color: #1f77bb;">sample</span> <span style="color: #202020;">=</span> SampleFactory.build<span style="color: #008858;">()</span>
+<span style="color: #ba35af;">print</span><span style="color: #008858;">(</span>sample<span style="color: #008858;">)</span>
+
+<span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Override specific fields
+</span><span style="color: #1f77bb;">control_sample</span> <span style="color: #202020;">=</span> SampleFactory.build<span style="color: #008858;">(</span>sample_type<span style="color: #202020;">=</span>SampleType.CONTROL, is_validated<span style="color: #202020;">=</span><span style="color: #065fff;">True</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #1f77bb;">sample_id</span><span style="color: #202020;">=</span><span style="color: #4250ef;">'aqgvWnszGSMJWogQRmWa'</span> <span style="color: #1f77bb;">experiment_id</span><span style="color: #202020;">=</span><span style="color: #4250ef;">'zPxKVxoDzwanDbZmhDNL'</span> <span style="color: #1f77bb;">concentration_mM</span><span style="color: #202020;">=</span><span style="color: #065fff;">None</span> <span style="color: #1f77bb;">sample_type</span><span style="color: #202020;">=&lt;</span>SampleType.CALIBRATION: <span style="color: #4250ef;">'calibration'</span><span style="color: #202020;">&gt;</span> <span style="color: #1f77bb;">is_validated</span><span style="color: #202020;">=</span><span style="color: #065fff;">False</span>
+</pre>
+</div>
+
+<p>
+Every call to <code>build()</code> gives you a valid instance.  This is already powerful for unit tests where you need realistic test data without hand-crafting it.
+</p>
+</div>
+</div>
+<div id="outline-container-systematic-coverage--the-coverage-method" class="outline-3">
+<h3 id="systematic-coverage--the-coverage-method"><span class="section-number-3">3.2.</span> Systematic Coverage: The Coverage Method</h3>
+<div class="outline-text-3" id="text-systematic-coverage--the-coverage-method">
+<p>
+Here's where polyfactory really shines.  The <code>coverage()</code> method generates multiple instances designed to cover all the structural variations of your model:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Generate instances covering all structural variations
+</span><span style="color: #6052cf;">for</span> sample <span style="color: #6052cf;">in</span> SampleFactory.coverage<span style="color: #008858;">()</span>:
+    <span style="color: #ba35af;">print</span><span style="color: #008858;">(</span>f<span style="color: #4250ef;">"type=</span>{sample.sample_type}<span style="color: #4250ef;">, conc=</span>{'<span style="color: #ba35af;">set</span>' <span style="color: #6052cf;">if</span> sample.concentration_mM <span style="color: #6052cf;">is</span> <span style="color: #6052cf;">not</span> <span style="color: #065fff;">None</span> <span style="color: #6052cf;">else</span> '<span style="color: #065fff;">None</span>'}<span style="color: #4250ef;">, valid=</span>{sample.is_validated}<span style="color: #4250ef;">"</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #ba35af;">type</span><span style="color: #202020;">=</span>SampleType.<span style="color: #1f77bb;">CONTROL</span>, <span style="color: #1f77bb;">conc</span><span style="color: #202020;">=</span><span style="color: #ba35af;">set</span>, <span style="color: #1f77bb;">valid</span><span style="color: #202020;">=</span><span style="color: #065fff;">True</span>
+<span style="color: #ba35af;">type</span><span style="color: #202020;">=</span>SampleType.<span style="color: #1f77bb;">EXPERIMENTAL</span>, <span style="color: #1f77bb;">conc</span><span style="color: #202020;">=</span><span style="color: #065fff;">None</span>, <span style="color: #1f77bb;">valid</span><span style="color: #202020;">=</span><span style="color: #065fff;">True</span>
+<span style="color: #ba35af;">type</span><span style="color: #202020;">=</span>SampleType.<span style="color: #1f77bb;">CALIBRATION</span>, <span style="color: #1f77bb;">conc</span><span style="color: #202020;">=</span><span style="color: #ba35af;">set</span>, <span style="color: #1f77bb;">valid</span><span style="color: #202020;">=</span><span style="color: #065fff;">False</span>
+</pre>
+</div>
+
+<p>
+The <code>coverage()</code> method systematically generates instances, but notice something important: we only got 3 instances, not the 12 we calculated earlier.  This is by design.
+</p>
+</div>
+<div id="outline-container-how-coverage---actually-works" class="outline-4">
+<h4 id="how-coverage---actually-works"><span class="section-number-4">3.2.1.</span> How coverage() Actually Works</h4>
+<div class="outline-text-4" id="text-how-coverage---actually-works">
+<p>
+Polyfactory's <code>coverage()</code> uses a lockstep algorithm rather than a full Cartesian product.  Here's how it works:
+</p>
+
+<ol class="org-ol">
+<li><b>Each field gets a <code>CoverageContainer</code></b> that holds all possible values for that field (enum members, <code>True=/=False</code> for booleans, <code>value=/=None</code> for optionals)</li>
+
+<li><b>All containers advance in parallel</b> on each iteration &#x2013; the first instance picks the first value from every container, the second instance picks the second from every container, and so on.  Containers shorter than the longest one wrap around</li>
+
+<li><b>Iteration stops when the "longest" container has been fully consumed</b> &#x2013; meaning every individual value of every field has been seen at least once</li>
+</ol>
+
+<p>
+This produces a <b>representative sample</b> that guarantees:
+</p>
+<ul class="org-ul">
+<li>Every enum value appears at least once</li>
+<li>Both <code>True</code> and <code>False</code> appear for boolean fields</li>
+<li>Both <code>present</code> and <code>None</code> states appear for optional fields</li>
+</ul>
+
+<p>
+But it does <i>not</i> guarantee every <i>combination</i> is tested.  In our 3 instances:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">sample_type</th>
+<th scope="col" class="org-left">concentration_mM</th>
+<th scope="col" class="org-left">is_validated</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">CONTROL</td>
+<td class="org-left">set</td>
+<td class="org-left">False</td>
+</tr>
+
+<tr>
+<td class="org-left">EXPERIMENTAL</td>
+<td class="org-left">None</td>
+<td class="org-left">True</td>
+</tr>
+
+<tr>
+<td class="org-left">CALIBRATION</td>
+<td class="org-left">set</td>
+<td class="org-left">False</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+All enum values are covered.  Both optional states (set/None) appear.  Both boolean states appear.  But we <i>didn't</i> test <code>CONTROL</code> with <code>is_validated=True</code>, for example.  This is the deliberate trade-off: <code>coverage()</code> guarantees every individual value of every field is exercised, but misses interaction bugs that only manifest with specific <i>combinations</i>.  For validation logic where fields are processed independently, that's enough.  For complex interactions, supplement with targeted cases or reach for <a href="https://www.chiply.dev/#value-level-testing-with-hypothesis">Hypothesis</a>.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-a-practical-example" class="outline-3">
+<h3 id="a-practical-example"><span class="section-number-3">3.3.</span> A Practical Example</h3>
+<div class="outline-text-3" id="text-a-practical-example">
+<p>
+Let's say we have a function that determines analysis priority based on sample attributes:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">determine_priority</span><span style="color: #008858;">(</span>sample: Sample<span style="color: #008858;">)</span> <span style="color: #202020;">-&gt;</span> <span style="color: #ba35af;">str</span>:
+    <span style="color: #7fff7fff7fff;">"""Determine analysis priority based on sample type and validation status."""</span>
+
+    <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Calibration samples are always high priority
+</span>    <span style="color: #6052cf;">if</span> sample.sample_type <span style="color: #202020;">==</span> SampleType.CALIBRATION:
+        <span style="color: #6052cf;">return</span> <span style="color: #4250ef;">"high"</span>
+
+    <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Unvalidated samples need review first
+</span>    <span style="color: #6052cf;">if</span> <span style="color: #6052cf;">not</span> sample.is_validated:
+        <span style="color: #6052cf;">raise</span> <span style="color: #008858;">ValueError</span><span style="color: #008858;">(</span><span style="color: #4250ef;">"Sample must be validated before analysis"</span><span style="color: #008858;">)</span>
+
+    <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Control samples with known concentration get medium priority
+</span>    <span style="color: #6052cf;">if</span> sample.sample_type <span style="color: #202020;">==</span> SampleType.CONTROL <span style="color: #6052cf;">and</span> sample.concentration_mM <span style="color: #6052cf;">is</span> <span style="color: #6052cf;">not</span> <span style="color: #065fff;">None</span>:
+        <span style="color: #6052cf;">return</span> <span style="color: #4250ef;">"medium"</span>
+
+    <span style="color: #6052cf;">return</span> <span style="color: #4250ef;">"normal"</span>
+</pre>
+</div>
+
+<pre class="example">
+None
+</pre>
+
+
+<p>
+We can test this exhaustively using <code>coverage()</code>:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">import</span> pytest
+
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">test_priority_all_sample_variations</span><span style="color: #008858;">()</span>:
+    <span style="color: #7fff7fff7fff;">"""Test priority determination across all sample variations."""</span>
+    <span style="color: #1f77bb;">results</span> <span style="color: #202020;">=</span> <span style="color: #008858;">[]</span>
+    <span style="color: #6052cf;">for</span> sample <span style="color: #6052cf;">in</span> SampleFactory.coverage<span style="color: #008858;">()</span>:
+        <span style="color: #6052cf;">if</span> <span style="color: #6052cf;">not</span> sample.is_validated:
+            <span style="color: #6052cf;">try</span>:
+                determine_priority<span style="color: #008858;">(</span>sample<span style="color: #008858;">)</span>
+                results.append<span style="color: #008858;">(</span>f<span style="color: #4250ef;">"FAIL: </span>{sample.sample_type.value}<span style="color: #4250ef;">, validated=</span>{sample.is_validated}<span style="color: #4250ef;"> - expected ValueError"</span><span style="color: #008858;">)</span>
+            <span style="color: #6052cf;">except</span> <span style="color: #008858;">ValueError</span>:
+                results.append<span style="color: #008858;">(</span>f<span style="color: #4250ef;">"PASS: </span>{sample.sample_type.value}<span style="color: #4250ef;">, validated=</span>{sample.is_validated}<span style="color: #4250ef;"> - correctly raised ValueError"</span><span style="color: #008858;">)</span>
+        <span style="color: #6052cf;">elif</span> sample.sample_type <span style="color: #202020;">==</span> SampleType.CALIBRATION:
+            <span style="color: #1f77bb;">priority</span> <span style="color: #202020;">=</span> determine_priority<span style="color: #008858;">(</span>sample<span style="color: #008858;">)</span>
+            <span style="color: #6052cf;">if</span> priority <span style="color: #202020;">==</span> <span style="color: #4250ef;">"high"</span>:
+                results.append<span style="color: #008858;">(</span>f<span style="color: #4250ef;">"PASS: </span>{sample.sample_type.value}<span style="color: #4250ef;">, validated=</span>{sample.is_validated}<span style="color: #4250ef;"> -&gt; </span>{priority}<span style="color: #4250ef;">"</span><span style="color: #008858;">)</span>
+            <span style="color: #6052cf;">else</span>:
+                results.append<span style="color: #008858;">(</span>f<span style="color: #4250ef;">"FAIL: </span>{sample.sample_type.value}<span style="color: #4250ef;"> expected 'high', got '</span>{priority}<span style="color: #4250ef;">'"</span><span style="color: #008858;">)</span>
+        <span style="color: #6052cf;">else</span>:
+            <span style="color: #1f77bb;">priority</span> <span style="color: #202020;">=</span> determine_priority<span style="color: #008858;">(</span>sample<span style="color: #008858;">)</span>
+            <span style="color: #6052cf;">if</span> priority <span style="color: #6052cf;">in</span> <span style="color: #008858;">[</span><span style="color: #4250ef;">"high"</span>, <span style="color: #4250ef;">"medium"</span>, <span style="color: #4250ef;">"normal"</span><span style="color: #008858;">]</span>:
+                results.append<span style="color: #008858;">(</span>f<span style="color: #4250ef;">"PASS: </span>{sample.sample_type.value}<span style="color: #4250ef;">, validated=</span>{sample.is_validated}<span style="color: #4250ef;"> -&gt; </span>{priority}<span style="color: #4250ef;">"</span><span style="color: #008858;">)</span>
+            <span style="color: #6052cf;">else</span>:
+                results.append<span style="color: #008858;">(</span>f<span style="color: #4250ef;">"FAIL: </span>{sample.sample_type.value}<span style="color: #4250ef;"> got invalid priority '</span>{priority}<span style="color: #4250ef;">'"</span><span style="color: #008858;">)</span>
+    <span style="color: #6052cf;">return</span> results
+
+<span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Run the test and display results
+</span><span style="color: #ba35af;">print</span><span style="color: #008858;">(</span><span style="color: #4250ef;">"Testing priority determination across all sample variations:"</span><span style="color: #008858;">)</span>
+<span style="color: #ba35af;">print</span><span style="color: #008858;">(</span><span style="color: #4250ef;">"-"</span> <span style="color: #202020;">*</span> 60<span style="color: #008858;">)</span>
+<span style="color: #6052cf;">for</span> result <span style="color: #6052cf;">in</span> test_priority_all_sample_variations<span style="color: #008858;">()</span>:
+    <span style="color: #ba35af;">print</span><span style="color: #008858;">(</span>result<span style="color: #008858;">)</span>
+<span style="color: #ba35af;">print</span><span style="color: #008858;">(</span><span style="color: #4250ef;">"-"</span> <span style="color: #202020;">*</span> 60<span style="color: #008858;">)</span>
+<span style="color: #ba35af;">print</span><span style="color: #008858;">(</span>f<span style="color: #4250ef;">"All variations tested!"</span><span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+With a simple call to <code>SampleFactory.coverage()</code>, this single test covers every structural combination of our model.  If we add new enum values or optional fields later, the <i>test automatically expands to cover them</i>.
+</p>
+</div>
+</div>
+<div id="outline-container-the-reusable-fixture-pattern" class="outline-3">
+<h3 id="the-reusable-fixture-pattern"><span class="section-number-3">3.4.</span> The Reusable Fixture Pattern</h3>
+<div class="outline-text-3" id="text-the-reusable-fixture-pattern">
+<p>
+Here's where things get powerful.  We can create a <b>reusable pytest fixture</b> that applies this coverage-based testing pattern to <i>any</i> Pydantic model:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">import</span> pytest
+<span style="color: #6052cf;">from</span> typing <span style="color: #6052cf;">import</span> Type, Iterator, TypeVar
+<span style="color: #6052cf;">from</span> pydantic <span style="color: #6052cf;">import</span> BaseModel
+<span style="color: #6052cf;">from</span> polyfactory.factories.pydantic_factory <span style="color: #6052cf;">import</span> ModelFactory
+
+<span style="color: #1f77bb;">T</span> <span style="color: #202020;">=</span> TypeVar<span style="color: #008858;">(</span><span style="color: #4250ef;">"T"</span>, bound<span style="color: #202020;">=</span>BaseModel<span style="color: #008858;">)</span>
+
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">create_factory</span><span style="color: #008858;">(</span>model: Type<span style="color: #4f54aa;">[</span>T<span style="color: #4f54aa;">]</span><span style="color: #008858;">)</span> <span style="color: #202020;">-&gt;</span> Type<span style="color: #008858;">[</span>ModelFactory<span style="color: #4f54aa;">[</span>T<span style="color: #4f54aa;">]</span><span style="color: #008858;">]</span>:
+    <span style="color: #7fff7fff7fff;">"""Dynamically create a factory for any Pydantic model."""</span>
+    <span style="color: #6052cf;">return</span> <span style="color: #ba35af;">type</span><span style="color: #008858;">(</span>f<span style="color: #4250ef;">"</span>{model.<span style="color: #ba35af;">__name__</span>}<span style="color: #4250ef;">Factory"</span>, <span style="color: #4f54aa;">(</span>ModelFactory,<span style="color: #4f54aa;">)</span>, <span style="color: #4f54aa;">{</span><span style="color: #4250ef;">"__model__"</span>: model<span style="color: #4f54aa;">}</span><span style="color: #008858;">)</span>
+
+<span style="color: #008858;">@pytest.fixture</span>
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">model_coverage</span><span style="color: #008858;">(</span>request<span style="color: #008858;">)</span> <span style="color: #202020;">-&gt;</span> Iterator<span style="color: #008858;">[</span>BaseModel<span style="color: #008858;">]</span>:
+    <span style="color: #7fff7fff7fff;">"""
+    Reusable fixture that yields all structural variations of a model.
+
+    Usage:
+        @pytest.mark.parametrize("model_class", [Sample, Measurement, Experiment])
+        def test_serialization(model_coverage, model_class):
+            for instance in model_coverage:
+                assert instance.model_dump_json()
+    """</span>
+    <span style="color: #1f77bb;">model_class</span> <span style="color: #202020;">=</span> request.param
+    <span style="color: #1f77bb;">factory</span> <span style="color: #202020;">=</span> create_factory<span style="color: #008858;">(</span>model_class<span style="color: #008858;">)</span>
+    <span style="color: #6052cf;">yield</span> <span style="color: #6052cf;">from</span> factory.coverage<span style="color: #008858;">()</span>
+
+<span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Now testing ANY model is trivial:
+</span><span style="color: #008858;">@pytest.mark.parametrize</span><span style="color: #008858;">(</span><span style="color: #4250ef;">"model_class"</span>, <span style="color: #4f54aa;">[</span>Sample, SpectroscopyReading, Experiment<span style="color: #4f54aa;">]</span><span style="color: #008858;">)</span>
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">test_all_models_serialize</span><span style="color: #008858;">(</span>model_class<span style="color: #008858;">)</span>:
+    <span style="color: #7fff7fff7fff;">"""Every model variation must serialize to JSON."""</span>
+    <span style="color: #1f77bb;">factory</span> <span style="color: #202020;">=</span> create_factory<span style="color: #008858;">(</span>model_class<span style="color: #008858;">)</span>
+    <span style="color: #6052cf;">for</span> instance <span style="color: #6052cf;">in</span> factory.coverage<span style="color: #008858;">()</span>:
+        <span style="color: #1f77bb;">json_str</span> <span style="color: #202020;">=</span> instance.model_dump_json<span style="color: #008858;">()</span>
+        <span style="color: #1f77bb;">restored</span> <span style="color: #202020;">=</span> model_class.model_validate_json<span style="color: #008858;">(</span>json_str<span style="color: #008858;">)</span>
+        <span style="color: #6052cf;">assert</span> restored <span style="color: #202020;">==</span> instance
+</pre>
+</div>
+
+<p>
+This pattern is <b>massively</b> scalable.  Add a new model to your codebase?  Just add it to the parametrize list and you instantly get full structural coverage.  The investment in the pattern pays dividends as your codebase grows.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-value-level-testing-with-hypothesis" class="outline-2">
+<h2 id="value-level-testing-with-hypothesis"><span class="section-number-2">4.</span> Value-Level Testing with Hypothesis&#xa0;&#xa0;&#xa0;<span class="tag"><span class="testing">testing</span>&#xa0;<span class="hypothesis">hypothesis</span></span></h2>
+<div class="outline-text-2" id="text-value-level-testing-with-hypothesis">
+<p>
+Polyfactory handles structural variations, but what about <i>value-level</i> edge cases?  What happens when <code>wavelength_nm</code> is 0, or negative, or larger than the observable universe?  This is where <a href="https://hypothesis.readthedocs.io/">Hypothesis</a> comes in.
+</p>
+
+<p>
+Hypothesis is a property-based testing library.  Instead of specifying exact test cases, you describe <b>properties</b> that should hold for any valid input, and Hypothesis generates hundreds of random inputs to try to break your code.
+</p>
+</div>
+<div id="outline-container-the--given-decorator" class="outline-3">
+<h3 id="the--given-decorator"><span class="section-number-3">4.1.</span> The @given Decorator</h3>
+<div class="outline-text-3" id="text-the--given-decorator">
+<p>
+The <code>@given</code> decorator tells Hypothesis what kind of data to generate:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">from</span> hypothesis <span style="color: #6052cf;">import</span> given, strategies <span style="color: #6052cf;">as</span> st, settings
+
+<span style="color: #008858;">@given</span><span style="color: #008858;">(</span>st.integers<span style="color: #4f54aa;">()</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">@settings</span><span style="color: #008858;">(</span>max_examples<span style="color: #202020;">=</span>10<span style="color: #008858;">)</span>  <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Limit for demo
+</span><span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">test_absolute_value_is_non_negative</span><span style="color: #008858;">(</span>n<span style="color: #008858;">)</span>:
+    <span style="color: #7fff7fff7fff;">"""Property: absolute value is always &gt;= 0"""</span>
+    <span style="color: #6052cf;">assert</span> <span style="color: #ba35af;">abs</span><span style="color: #008858;">(</span>n<span style="color: #008858;">)</span> <span style="color: #202020;">&gt;=</span> 0
+
+<span style="color: #008858;">@given</span><span style="color: #008858;">(</span>st.text<span style="color: #4f54aa;">()</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">@settings</span><span style="color: #008858;">(</span>max_examples<span style="color: #202020;">=</span>10<span style="color: #008858;">)</span>  <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Limit for demo
+</span><span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">test_string_reversal_is_reversible</span><span style="color: #008858;">(</span>s<span style="color: #008858;">)</span>:
+    <span style="color: #7fff7fff7fff;">"""Property: reversing twice gives original"""</span>
+    <span style="color: #6052cf;">assert</span> s<span style="color: #008858;">[</span>::<span style="color: #202020;">-</span>1<span style="color: #008858;">][</span>::<span style="color: #202020;">-</span>1<span style="color: #008858;">]</span> <span style="color: #202020;">==</span> s
+
+<span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Run the tests and show output
+</span><span style="color: #ba35af;">print</span><span style="color: #008858;">(</span><span style="color: #4250ef;">"Running Hypothesis tests:"</span><span style="color: #008858;">)</span>
+<span style="color: #ba35af;">print</span><span style="color: #008858;">(</span><span style="color: #4250ef;">"-"</span> <span style="color: #202020;">*</span> 60<span style="color: #008858;">)</span>
+<span style="color: #6052cf;">try</span>:
+    test_absolute_value_is_non_negative<span style="color: #008858;">()</span>
+    <span style="color: #ba35af;">print</span><span style="color: #008858;">(</span><span style="color: #4250ef;">"PASS: test_absolute_value_is_non_negative - all generated integers passed"</span><span style="color: #008858;">)</span>
+<span style="color: #6052cf;">except</span> <span style="color: #008858;">AssertionError</span> <span style="color: #6052cf;">as</span> e:
+    <span style="color: #ba35af;">print</span><span style="color: #008858;">(</span>f<span style="color: #4250ef;">"FAIL: test_absolute_value_is_non_negative - </span>{e}<span style="color: #4250ef;">"</span><span style="color: #008858;">)</span>
+
+<span style="color: #6052cf;">try</span>:
+    test_string_reversal_is_reversible<span style="color: #008858;">()</span>
+    <span style="color: #ba35af;">print</span><span style="color: #008858;">(</span><span style="color: #4250ef;">"PASS: test_string_reversal_is_reversible - all generated strings passed"</span><span style="color: #008858;">)</span>
+<span style="color: #6052cf;">except</span> <span style="color: #008858;">AssertionError</span> <span style="color: #6052cf;">as</span> e:
+    <span style="color: #ba35af;">print</span><span style="color: #008858;">(</span>f<span style="color: #4250ef;">"FAIL: test_string_reversal_is_reversible - </span>{e}<span style="color: #4250ef;">"</span><span style="color: #008858;">)</span>
+<span style="color: #ba35af;">print</span><span style="color: #008858;">(</span><span style="color: #4250ef;">"-"</span> <span style="color: #202020;">*</span> 60<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+Hypothesis will generate ~100 integers/strings per test run, including edge cases like 0, negative numbers, empty strings, unicode, etc.
+</p>
+</div>
+</div>
+<div id="outline-container-the-chaos-hypothesis-unleashes" class="outline-3">
+<h3 id="the-chaos-hypothesis-unleashes"><span class="section-number-3">4.2.</span> The Chaos Hypothesis Unleashes</h3>
+<div class="outline-text-3" id="text-the-chaos-hypothesis-unleashes">
+<p>
+Hypothesis doesn't just generate "normal" test data &#x2013; it actively tries to break your code with the most cursed inputs imaginable.  Real-world string inputs are reliably worse than you imagine.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #008858;">@given</span><span style="color: #008858;">(</span>st.text<span style="color: #4f54aa;">()</span><span style="color: #008858;">)</span>
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">test_sample_notes_field</span><span style="color: #008858;">(</span>notes: <span style="color: #ba35af;">str</span><span style="color: #008858;">)</span>:
+    <span style="color: #7fff7fff7fff;">"""What could go wrong with a simple notes field?"""</span>
+    <span style="color: #1f77bb;">sample</span> <span style="color: #202020;">=</span> Sample<span style="color: #008858;">(</span>
+        sample_id<span style="color: #202020;">=</span><span style="color: #4250ef;">"test-001"</span>,
+        experiment_id<span style="color: #202020;">=</span><span style="color: #4250ef;">"exp-001"</span>,
+        notes<span style="color: #202020;">=</span>notes  <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Oh no.
+</span>    <span style="color: #008858;">)</span>
+    process_sample<span style="color: #008858;">(</span>sample<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<pre class="example">
+None
+</pre>
+
+
+<p>
+Hypothesis will helpfully try:
+</p>
+
+<ul class="org-ul">
+<li><code>notes</code>""= &#x2013; The empty string.  Classic.</li>
+<li><code>notes</code>"\\x00\\x00\\x00"= &#x2013; Null bytes.  Because why not?</li>
+<li><code>notes</code>"🧪🔬🧬💉"= &#x2013; Your sample notes are now emoji.  The lab notebook of the future.</li>
+<li><code>notes</code>"a" * 10_000_000= &#x2013; Ten million 'a's.  Hope you're not logging this.</li>
+<li><code>notes</code>"\\n\\n\\n\\n\\n"= &#x2013; Just vibes (and newlines).</li>
+<li><code>notes</code>"ñoño"= &#x2013; Unicode normalization enters the chat.</li>
+<li><code>notes</code>"🏳️‍🌈"= &#x2013; A single "character" that's actually 6 code points (flag + variation selector + ZWJ + rainbow). Grapheme clusters: surprise!</li>
+</ul>
+
+<p>
+Your function either handles these gracefully or you discover bugs you never knew you had.  Usually the latter.
+</p>
+</div>
+</div>
+<div id="outline-container-combining-hypothesis-with-pydantic" class="outline-3">
+<h3 id="combining-hypothesis-with-pydantic"><span class="section-number-3">4.3.</span> Combining Hypothesis with Pydantic</h3>
+<div class="outline-text-3" id="text-combining-hypothesis-with-pydantic">
+<p>
+The real power comes from combining Hypothesis with our data models.  Hypothesis has a <code>from_type()</code> strategy that can generate instances of Pydantic models:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">from</span> hypothesis <span style="color: #6052cf;">import</span> given, strategies <span style="color: #6052cf;">as</span> st
+<span style="color: #6052cf;">from</span> hypothesis <span style="color: #6052cf;">import</span> settings
+
+<span style="color: #008858;">@given</span><span style="color: #008858;">(</span>st.from_type<span style="color: #4f54aa;">(</span>Sample<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">@settings</span><span style="color: #008858;">(</span>max_examples<span style="color: #202020;">=</span>20<span style="color: #008858;">)</span>  <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Reduced for demo output
+</span><span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">test_sample_serialization_roundtrip</span><span style="color: #008858;">(</span>sample: Sample<span style="color: #008858;">)</span>:
+    <span style="color: #7fff7fff7fff;">"""Property: serializing and deserializing preserves data"""</span>
+    <span style="color: #1f77bb;">json_str</span> <span style="color: #202020;">=</span> sample.model_dump_json<span style="color: #008858;">()</span>
+    <span style="color: #1f77bb;">restored</span> <span style="color: #202020;">=</span> Sample.model_validate_json<span style="color: #008858;">(</span>json_str<span style="color: #008858;">)</span>
+    <span style="color: #6052cf;">assert</span> restored <span style="color: #202020;">==</span> sample
+
+<span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Run and show output
+</span><span style="color: #ba35af;">print</span><span style="color: #008858;">(</span><span style="color: #4250ef;">"Testing Sample serialization roundtrip with Hypothesis:"</span><span style="color: #008858;">)</span>
+<span style="color: #ba35af;">print</span><span style="color: #008858;">(</span><span style="color: #4250ef;">"-"</span> <span style="color: #202020;">*</span> 60<span style="color: #008858;">)</span>
+<span style="color: #6052cf;">try</span>:
+    test_sample_serialization_roundtrip<span style="color: #008858;">()</span>
+    <span style="color: #ba35af;">print</span><span style="color: #008858;">(</span><span style="color: #4250ef;">"PASS: All 20 generated Sample instances serialized correctly"</span><span style="color: #008858;">)</span>
+<span style="color: #6052cf;">except</span> <span style="color: #008858;">AssertionError</span> <span style="color: #6052cf;">as</span> e:
+    <span style="color: #ba35af;">print</span><span style="color: #008858;">(</span>f<span style="color: #4250ef;">"FAIL: </span>{e}<span style="color: #4250ef;">"</span><span style="color: #008858;">)</span>
+<span style="color: #6052cf;">except</span> <span style="color: #008858;">Exception</span> <span style="color: #6052cf;">as</span> e:
+    <span style="color: #ba35af;">print</span><span style="color: #008858;">(</span>f<span style="color: #4250ef;">"ERROR: </span>{<span style="color: #ba35af;">type</span>(e).<span style="color: #ba35af;">__name__</span>}<span style="color: #4250ef;">: </span>{e}<span style="color: #4250ef;">"</span><span style="color: #008858;">)</span>
+<span style="color: #ba35af;">print</span><span style="color: #008858;">(</span><span style="color: #4250ef;">"-"</span> <span style="color: #202020;">*</span> 60<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+This test generates random valid <code>Sample</code> instances and verifies that JSON serialization works correctly for all of them.
+</p>
+</div>
+</div>
+<div id="outline-container-custom-strategies-for-domain-constraints" class="outline-3">
+<h3 id="custom-strategies-for-domain-constraints"><span class="section-number-3">4.4.</span> Custom Strategies for Domain Constraints</h3>
+<div class="outline-text-3" id="text-custom-strategies-for-domain-constraints">
+<p>
+Sometimes we need more control over generated values.  In scientific domains, this is <b>critical</b> &#x2013; our data has physical meaning, and randomly generated values often violate physical laws.
+</p>
+
+<p>
+Let me show you what I mean with spectroscopy data:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">from</span> hypothesis <span style="color: #6052cf;">import</span> given, strategies <span style="color: #6052cf;">as</span> st, assume
+
+<span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Strategy for wavelengths (must be positive, typically 200-1100nm for UV-Vis)
+</span><span style="color: #1f77bb;">valid_wavelength</span> <span style="color: #202020;">=</span> st.floats<span style="color: #008858;">(</span>min_value<span style="color: #202020;">=</span>200.0, max_value<span style="color: #202020;">=</span>1100.0, allow_nan<span style="color: #202020;">=</span><span style="color: #065fff;">False</span><span style="color: #008858;">)</span>
+
+<span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Strategy for temperature (above absolute zero, below plasma)
+</span><span style="color: #1f77bb;">valid_temperature</span> <span style="color: #202020;">=</span> st.floats<span style="color: #008858;">(</span>min_value<span style="color: #202020;">=</span>0.001, max_value<span style="color: #202020;">=</span>10000.0, allow_nan<span style="color: #202020;">=</span><span style="color: #065fff;">False</span><span style="color: #008858;">)</span>
+
+<span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Strategy for concentration (non-negative, physically reasonable)
+</span><span style="color: #1f77bb;">valid_concentration</span> <span style="color: #202020;">=</span> st.one_of<span style="color: #008858;">(</span>
+    st.none<span style="color: #4f54aa;">()</span>,
+    st.floats<span style="color: #4f54aa;">(</span>min_value<span style="color: #202020;">=</span>0.0, max_value<span style="color: #202020;">=</span>1000.0, allow_nan<span style="color: #202020;">=</span><span style="color: #065fff;">False</span><span style="color: #4f54aa;">)</span>  <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">millimolar
+</span><span style="color: #008858;">)</span>
+
+<span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Strategy for pressure (vacuum to high pressure, in atmospheres)
+</span><span style="color: #1f77bb;">valid_pressure</span> <span style="color: #202020;">=</span> st.floats<span style="color: #008858;">(</span>min_value<span style="color: #202020;">=</span>0.0, max_value<span style="color: #202020;">=</span>1000.0, allow_nan<span style="color: #202020;">=</span><span style="color: #065fff;">False</span><span style="color: #008858;">)</span>
+
+<span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Composite strategy with inter-field constraints
+</span><span style="color: #008858;">@st.composite</span>
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">spectroscopy_reading_strategy</span><span style="color: #008858;">(</span>draw<span style="color: #008858;">)</span>:
+    <span style="color: #7fff7fff7fff;">"""Generate physically plausible spectroscopy readings."""</span>
+    <span style="color: #1f77bb;">wavelength</span> <span style="color: #202020;">=</span> draw<span style="color: #008858;">(</span>valid_wavelength<span style="color: #008858;">)</span>
+    <span style="color: #1f77bb;">pressure</span> <span style="color: #202020;">=</span> draw<span style="color: #008858;">(</span>valid_pressure<span style="color: #008858;">)</span>
+
+    <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Domain constraint: at very low pressure, temperature readings are unreliable
+</span>    <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">(this is a real thing in vacuum spectroscopy!)
+</span>    <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Draw temperature *conditionally* on pressure rather than drawing-then-filtering,
+</span>    <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">so we don't burn Hypothesis's example budget on rejected draws.
+</span>    <span style="color: #6052cf;">if</span> pressure <span style="color: #202020;">&lt;</span> 0.01:
+        <span style="color: #1f77bb;">temperature</span> <span style="color: #202020;">=</span> draw<span style="color: #008858;">(</span>st.floats<span style="color: #4f54aa;">(</span>min_value<span style="color: #202020;">=</span>100.0, max_value<span style="color: #202020;">=</span>10000.0, allow_nan<span style="color: #202020;">=</span><span style="color: #065fff;">False</span><span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+    <span style="color: #6052cf;">else</span>:
+        <span style="color: #1f77bb;">temperature</span> <span style="color: #202020;">=</span> draw<span style="color: #008858;">(</span>valid_temperature<span style="color: #008858;">)</span>
+
+    <span style="color: #6052cf;">return</span> SpectroscopyReading<span style="color: #008858;">(</span>
+        reading_id<span style="color: #202020;">=</span>draw<span style="color: #4f54aa;">(</span>st.text<span style="color: #ba35af;">(</span>min_size<span style="color: #202020;">=</span>1, max_size<span style="color: #202020;">=</span>50<span style="color: #ba35af;">)</span>.<span style="color: #ba35af;">filter</span><span style="color: #ba35af;">(</span><span style="color: #ba35af;">str</span>.strip<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span>,
+        instrument_id<span style="color: #202020;">=</span>draw<span style="color: #4f54aa;">(</span>st.sampled_from<span style="color: #ba35af;">(</span><span style="color: #1f77bb;">[</span><span style="color: #4250ef;">"UV-1800"</span>, <span style="color: #4250ef;">"FTIR-4600"</span>, <span style="color: #4250ef;">"Raman-532"</span><span style="color: #1f77bb;">]</span><span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span>,
+        wavelength_nm<span style="color: #202020;">=</span>wavelength,
+        temperature_K<span style="color: #202020;">=</span>temperature,
+        pressure_atm<span style="color: #202020;">=</span>pressure,
+        sample_type<span style="color: #202020;">=</span>draw<span style="color: #4f54aa;">(</span>st.sampled_from<span style="color: #ba35af;">(</span>SampleType<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span>,
+        is_validated<span style="color: #202020;">=</span>draw<span style="color: #4f54aa;">(</span>st.booleans<span style="color: #ba35af;">()</span><span style="color: #4f54aa;">)</span>
+    <span style="color: #008858;">)</span>
+
+<span style="color: #008858;">@given</span><span style="color: #008858;">(</span>spectroscopy_reading_strategy<span style="color: #4f54aa;">()</span><span style="color: #008858;">)</span>
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">test_reading_within_physical_bounds</span><span style="color: #008858;">(</span>reading: SpectroscopyReading<span style="color: #008858;">)</span>:
+    <span style="color: #7fff7fff7fff;">"""Property: all readings must be physically plausible"""</span>
+    <span style="color: #6052cf;">if</span> reading.wavelength_nm <span style="color: #6052cf;">is</span> <span style="color: #6052cf;">not</span> <span style="color: #065fff;">None</span>:
+        <span style="color: #6052cf;">assert</span> reading.wavelength_nm <span style="color: #202020;">&gt;</span> 0, <span style="color: #4250ef;">"Negative wavelength is not a thing"</span>
+    <span style="color: #6052cf;">if</span> reading.temperature_K <span style="color: #6052cf;">is</span> <span style="color: #6052cf;">not</span> <span style="color: #065fff;">None</span>:
+        <span style="color: #6052cf;">assert</span> reading.temperature_K <span style="color: #202020;">&gt;</span> 0, <span style="color: #4250ef;">"Below absolute zero? Bold claim."</span>
+</pre>
+</div>
+
+<p>
+The key insight here is that scientific data has <b>semantic constraints</b> that go beyond type checking.  A <code>float</code> can hold any value, but a wavelength of -500nm or a temperature of -273K is physically impossible.  Custom strategies let us encode this domain knowledge.
+</p>
+</div>
+</div>
+<div id="outline-container-shrinking--finding-minimal-failing-cases" class="outline-3">
+<h3 id="shrinking--finding-minimal-failing-cases"><span class="section-number-3">4.5.</span> Shrinking: Finding Minimal Failing Cases</h3>
+<div class="outline-text-3" id="text-shrinking--finding-minimal-failing-cases">
+<p>
+One of Hypothesis's killer features is <b>shrinking</b>.  When it finds a failing test case, it automatically simplifies it to find the minimal example that still fails.  Instead of a failing case like:
+</p>
+
+<pre class="example" id="orgc2a1930">
+SpectroscopyReading(reading_id='xK8jP2mQrS...', wavelength_nm=847293.7, temperature_K=9999.9, ...)
+</pre>
+
+<p>
+Hypothesis will shrink it to something like:
+</p>
+
+<pre class="example" id="orgc133ed4">
+SpectroscopyReading(reading_id='a', wavelength_nm=1101.0, temperature_K=0.0, ...)
+</pre>
+
+<p>
+This makes debugging much easier &#x2013; you immediately see that <code>wavelength_nm=1101.0</code> (just outside our UV-Vis range) is the problem, not the giant random string.
+</p>
+</div>
+</div>
+<div id="outline-container-what-hypothesis-actually-probes" class="outline-3">
+<h3 id="what-hypothesis-actually-probes"><span class="section-number-3">4.6.</span> What Hypothesis Actually Probes</h3>
+<div class="outline-text-3" id="text-what-hypothesis-actually-probes">
+<p>
+The reason Hypothesis finds bugs naive random sampling misses isn't volume &#x2013; it's targeting.  Under the hood, <code>st.floats()</code> biases its draws toward values that historically break code: boundary values (min, max, just inside, just outside), zero, negative zero, the smallest positive subnormal, <code>inf</code>, <code>-inf</code>, and <code>NaN</code> when allowed.  <code>st.text()</code> biases toward the empty string, single characters, surrogate pairs, and combining marks.  Each strategy carries a "this is what bugs look like in this domain" prior.
+</p>
+
+<p>
+Combine that with <i>shrinking</i> and you get the property-based testing loop: explore aggressively, fail fast, then minimise the failure to something a human can read in one line.  Naive uniform random gives you neither.
+</p>
+</div>
+</div>
+<div id="outline-container-when-hypothesis-isnt-right" class="outline-3">
+<h3 id="when-hypothesis-isnt-right"><span class="section-number-3">4.7.</span> When Hypothesis Isn't the Right Tool</h3>
+<div class="outline-text-3" id="text-when-hypothesis-isnt-right">
+<p>
+Hypothesis is not 'free'.  Specific cases where it earns its keep less:
+</p>
+
+<ul class="org-ul">
+<li><b>Stateful workflows with expensive setup</b>.  If each example needs a fresh database, an HTTP fixture, or a multi-second container, 100 examples per test blows your CI budget.  Use targeted cases or <code>@reproduce_failure</code> for regression pinning instead.</li>
+<li><b>Impure code with hidden state</b>.  Shrinking assumes failures are reproducible from the shrunk input alone.  If the failure depends on global mutable state, you get confusing minimised cases that don't actually fail in isolation.</li>
+<li><b>Properties you can't actually state</b>.  "The function should return the right answer" is not a property.  If the only oracle you have is another implementation, you have differential testing, not property testing &#x2013; and that's a different (still useful) technique.</li>
+<li><b>When a typed total function would do</b>.  A pure function with a tight signature and equivalence partitioning may not need a property at all.  Don't reach for Hypothesis as a status symbol.</li>
+</ul>
+</div>
+</div>
+</div>
+<div id="outline-container-the-testing-gap--when-models-aren-t-enough" class="outline-2">
+<h2 id="the-testing-gap--when-models-aren-t-enough"><span class="section-number-2">5.</span> The Testing Gap: When Models Aren't Enough&#xa0;&#xa0;&#xa0;<span class="tag"><span class="testing">testing</span>&#xa0;<span class="gaps">gaps</span></span></h2>
+<div class="outline-text-2" id="text-the-testing-gap--when-models-aren-t-enough">
+<p>
+We've covered structural combinations with polyfactory and value-level edge cases with Hypothesis.  This is powerful, but there's still a gap: <b>runtime invariants that can't be expressed in the type system</b>.
+</p>
+
+<p>
+Consider this example from analytical chemistry:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">class</span> <span style="color: #008858;">CalibrationCurve</span><span style="color: #008858;">(</span>BaseModel<span style="color: #008858;">)</span>:
+    readings: <span style="color: #ba35af;">list</span><span style="color: #008858;">[</span>CalibrationPoint<span style="color: #008858;">]</span>
+    r_squared: <span style="color: #ba35af;">float</span>
+    slope: <span style="color: #ba35af;">float</span>
+    intercept: <span style="color: #ba35af;">float</span>
+
+    <span style="color: #008858;">@field_validator</span><span style="color: #008858;">(</span><span style="color: #4250ef;">'r_squared'</span><span style="color: #008858;">)</span>
+    @<span style="color: #ba35af;">classmethod</span>
+    <span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">validate_r_squared</span><span style="color: #008858;">(</span>cls, v<span style="color: #008858;">)</span>:
+        <span style="color: #6052cf;">if</span> <span style="color: #6052cf;">not</span> 0 <span style="color: #202020;">&lt;=</span> v <span style="color: #202020;">&lt;=</span> 1:
+            <span style="color: #6052cf;">raise</span> <span style="color: #008858;">ValueError</span><span style="color: #008858;">(</span><span style="color: #4250ef;">'R&#178; must be between 0 and 1'</span><span style="color: #008858;">)</span>
+        <span style="color: #6052cf;">return</span> v
+</pre>
+</div>
+
+<pre class="example">
+None
+</pre>
+
+
+<p>
+Pydantic validates that <code>r_squared</code> is between 0 and 1.  But what about this invariant?
+</p>
+
+<blockquote>
+<p>
+The <code>r_squared</code> must be calculated from the actual <code>readings</code> using the <code>slope</code> and <code>intercept</code>.
+</p>
+</blockquote>
+
+<p>
+This is a <b>cross-field constraint</b> &#x2013; it depends on the relationship between multiple fields.  And it's not just about validation at construction time.  What if <code>r_squared</code> gets calculated incorrectly in our curve-fitting logic?
+</p>
+</div>
+<div id="outline-container-scientific-logic-errors" class="outline-3">
+<h3 id="scientific-logic-errors"><span class="section-number-3">5.1.</span> Scientific Logic Errors</h3>
+<div class="outline-text-3" id="text-scientific-logic-errors">
+<p>
+Consider this function:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">recalculate_curve</span><span style="color: #008858;">(</span>curve: CalibrationCurve, new_reading: CalibrationPoint<span style="color: #008858;">)</span> <span style="color: #202020;">-&gt;</span> CalibrationCurve:
+    <span style="color: #7fff7fff7fff;">"""Add a new calibration point and recalculate the curve."""</span>
+    <span style="color: #1f77bb;">all_readings</span> <span style="color: #202020;">=</span> curve.readings <span style="color: #202020;">+</span> <span style="color: #008858;">[</span>new_reading<span style="color: #008858;">]</span>
+    <span style="color: #1f77bb;">slope</span>, <span style="color: #1f77bb;">intercept</span>, <span style="color: #1f77bb;">r_squared</span> <span style="color: #202020;">=</span> fit_linear_regression<span style="color: #008858;">(</span>all_readings<span style="color: #008858;">)</span>
+
+    <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">BUG: accidentally swapped slope and intercept
+</span>    <span style="color: #6052cf;">return</span> CalibrationCurve<span style="color: #008858;">(</span>
+        readings<span style="color: #202020;">=</span>all_readings,
+        r_squared<span style="color: #202020;">=</span>r_squared,
+        slope<span style="color: #202020;">=</span>intercept,  <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">BUG: wrong assignment!
+</span>        intercept<span style="color: #202020;">=</span>slope   <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">BUG: wrong assignment!
+</span>    <span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<pre class="example">
+None
+</pre>
+
+
+<p>
+This code has a subtle bug: the slope and intercept are swapped.  Each field individually is a valid float, so Pydantic validation passes.  But any concentration calculated from this curve will be wildly wrong.
+</p>
+
+<p>
+Our Pydantic validation passes because each field is individually valid.  Our Hypothesis tests might not catch this because they test properties at the data structure level, not scientific invariants.
+</p>
+</div>
+<div id="outline-container-why-not-pydantic-validators-" class="outline-4">
+<h4 id="why-not-pydantic-validators-"><span class="section-number-4">5.1.1.</span> Why Not Pydantic Validators?</h4>
+<div class="outline-text-4" id="text-why-not-pydantic-validators-">
+<p>
+You might be thinking: "Can't we add a <code>@model_validator</code> to Pydantic that checks if <code>r_squared</code> matches the fit?"  Technically, yes:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">class</span> <span style="color: #008858;">CalibrationCurve</span><span style="color: #008858;">(</span>BaseModel<span style="color: #008858;">)</span>:
+    <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">... fields ...
+</span>
+    <span style="color: #008858;">@model_validator</span><span style="color: #008858;">(</span>mode<span style="color: #202020;">=</span><span style="color: #4250ef;">'after'</span><span style="color: #008858;">)</span>
+    <span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">validate_r_squared_consistency</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span><span style="color: #008858;">)</span> <span style="color: #202020;">-&gt;</span> Self:
+        <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Check that r_squared matches the actual fit
+</span>        <span style="color: #1f77bb;">calculated_r2</span> <span style="color: #202020;">=</span> compute_r_squared<span style="color: #008858;">(</span><span style="color: #6052cf;">self</span>.readings, <span style="color: #6052cf;">self</span>.slope, <span style="color: #6052cf;">self</span>.intercept<span style="color: #008858;">)</span>
+        <span style="color: #6052cf;">if</span> <span style="color: #ba35af;">abs</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span>.r_squared <span style="color: #202020;">-</span> calculated_r2<span style="color: #008858;">)</span> <span style="color: #202020;">&gt;</span> 0.001:
+            <span style="color: #6052cf;">raise</span> <span style="color: #008858;">ValueError</span><span style="color: #008858;">(</span><span style="color: #4250ef;">"R&#178; doesn't match the fit"</span><span style="color: #008858;">)</span>
+        <span style="color: #6052cf;">return</span> <span style="color: #6052cf;">self</span>
+</pre>
+</div>
+
+<p>
+But this approach has a significant drawback: <b>custom validators don't serialize to standard schema formats</b><sup><a id="fnr.1" class="footref" href="https://www.chiply.dev/#fn.1" role="doc-backlink">1</a></sup>.
+</p>
+
+<p>
+In data engineering, your Pydantic models often need to export schemas for:
+</p>
+<ul class="org-ul">
+<li><b>Avro</b> (schema registries for Kafka)</li>
+<li><b>JSON Schema</b> (API documentation, OpenAPI specs)</li>
+<li><b>Protobuf</b> (gRPC services)</li>
+<li><b>Database DDL</b> (SQLAlchemy models, migrations)</li>
+</ul>
+
+<p>
+These formats support type constraints and basic validation (nullable, enums, numeric ranges), but they have no way to represent arbitrary Python code like "R² must be computed from readings using least-squares regression."
+</p>
+
+<p>
+Embedding complex validation logic in your model validators means:
+</p>
+<ol class="org-ol">
+<li>The schema your consumers see is <i>incomplete</i> &#x2013; it shows the fields but not the invariants</li>
+<li>Other systems can't validate data independently &#x2013; they must call your Python code</li>
+<li>Schema evolution becomes fragile &#x2013; changes to validation logic don't appear in schema diffs</li>
+</ol>
+
+<p>
+By keeping Pydantic models "schema-clean" (only expressing constraints that <i>can</i> be serialized) and putting cross-field rules <i>runtime contracts</i> (see below), you at least keep your serialized schema honest about what it does and doesn't enforce.
+</p>
+
+<p>
+This is where <b>Design by Contract</b> comes in.
+</p>
+</div>
+</div>
+</div>
+</div>
+<div id="outline-container-design-by-contract-with-icontract" class="outline-2">
+<h2 id="design-by-contract-with-icontract"><span class="section-number-2">6.</span> Design by Contract with icontract&#xa0;&#xa0;&#xa0;<span class="tag"><span class="testing">testing</span>&#xa0;<span class="icontract">icontract</span></span></h2>
+<div class="outline-text-2" id="text-design-by-contract-with-icontract">
+<p>
+<a href="https://icontract.readthedocs.io/">icontract</a> brings Design by Contract (DbC) to Python.  DbC is a methodology where you specify:
+</p>
+
+<ul class="org-ul">
+<li><b>Preconditions</b>: What must be true <i>before</i> a function runs</li>
+<li><b>Postconditions</b>: What must be true <i>after</i> a function runs</li>
+<li><b>Invariants</b>: What must <i>always</i> be true about a class</li>
+</ul>
+
+<p>
+If any condition is violated at runtime, you get an immediate, informative error.
+</p>
+</div>
+<div id="outline-container-preconditions-with--require" class="outline-3">
+<h3 id="preconditions-with--require"><span class="section-number-3">6.1.</span> Preconditions with @require</h3>
+<div class="outline-text-3" id="text-preconditions-with--require">
+<p>
+Preconditions specify what callers must guarantee:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">import</span> icontract
+
+<span style="color: #008858;">@icontract.require</span><span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> curve: <span style="color: #ba35af;">len</span><span style="color: #4f54aa;">(</span>curve.readings<span style="color: #4f54aa;">)</span> <span style="color: #202020;">&gt;=</span> 2, <span style="color: #4250ef;">"Need at least 2 points to fit a curve"</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">@icontract.require</span><span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> new_reading: new_reading.concentration <span style="color: #202020;">&gt;=</span> 0, <span style="color: #4250ef;">"Concentration must be non-negative"</span><span style="color: #008858;">)</span>
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">recalculate_curve</span><span style="color: #008858;">(</span>curve: CalibrationCurve, new_reading: CalibrationPoint<span style="color: #008858;">)</span> <span style="color: #202020;">-&gt;</span> CalibrationCurve:
+    <span style="color: #7fff7fff7fff;">"""Add a new calibration point and recalculate the curve."""</span>
+    <span style="color: #1f77bb;">all_readings</span> <span style="color: #202020;">=</span> curve.readings <span style="color: #202020;">+</span> <span style="color: #008858;">[</span>new_reading<span style="color: #008858;">]</span>
+    <span style="color: #1f77bb;">slope</span>, <span style="color: #1f77bb;">intercept</span>, <span style="color: #1f77bb;">r_squared</span> <span style="color: #202020;">=</span> fit_linear_regression<span style="color: #008858;">(</span>all_readings<span style="color: #008858;">)</span>
+
+    <span style="color: #6052cf;">return</span> CalibrationCurve<span style="color: #008858;">(</span>
+        readings<span style="color: #202020;">=</span>all_readings,
+        r_squared<span style="color: #202020;">=</span>r_squared,
+        slope<span style="color: #202020;">=</span>slope,
+        intercept<span style="color: #202020;">=</span>intercept
+    <span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<pre class="example">
+None
+</pre>
+
+
+<p>
+If someone calls <code>recalculate_curve</code> with only one reading, they get an immediate <code>ViolationError</code> explaining which precondition failed.
+</p>
+</div>
+</div>
+<div id="outline-container-postconditions-with--ensure" class="outline-3">
+<h3 id="postconditions-with--ensure"><span class="section-number-3">6.2.</span> Postconditions with @ensure</h3>
+<div class="outline-text-3" id="text-postconditions-with--ensure">
+<p>
+Postconditions specify what the function guarantees to return:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">import</span> icontract
+
+<span style="color: #008858;">@icontract.ensure</span><span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> result: 0 <span style="color: #202020;">&lt;=</span> result.r_squared <span style="color: #202020;">&lt;=</span> 1, <span style="color: #4250ef;">"R&#178; must be between 0 and 1"</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">@icontract.ensure</span><span style="color: #008858;">(</span>
+    <span style="color: #6052cf;">lambda</span> curve, result: <span style="color: #ba35af;">len</span><span style="color: #4f54aa;">(</span>result.readings<span style="color: #4f54aa;">)</span> <span style="color: #202020;">==</span> <span style="color: #ba35af;">len</span><span style="color: #4f54aa;">(</span>curve.readings<span style="color: #4f54aa;">)</span> <span style="color: #202020;">+</span> 1,
+    <span style="color: #4250ef;">"Result must have exactly one more reading"</span>
+<span style="color: #008858;">)</span>
+<span style="color: #008858;">@icontract.ensure</span><span style="color: #008858;">(</span>
+    <span style="color: #6052cf;">lambda</span> result: result.slope <span style="color: #202020;">!=</span> 0 <span style="color: #6052cf;">or</span> <span style="color: #ba35af;">all</span><span style="color: #4f54aa;">(</span><span style="color: #ba35af;">abs</span><span style="color: #ba35af;">(</span>r.response <span style="color: #202020;">-</span> result.intercept<span style="color: #ba35af;">)</span> <span style="color: #202020;">&lt;</span> 1e<span style="color: #202020;">-</span>9 <span style="color: #6052cf;">for</span> r <span style="color: #6052cf;">in</span> result.readings<span style="color: #4f54aa;">)</span>,
+    <span style="color: #4250ef;">"Zero slope only valid if all responses equal intercept"</span>
+<span style="color: #008858;">)</span>
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">recalculate_curve</span><span style="color: #008858;">(</span>curve: CalibrationCurve, new_reading: CalibrationPoint<span style="color: #008858;">)</span> <span style="color: #202020;">-&gt;</span> CalibrationCurve:
+    <span style="color: #7fff7fff7fff;">"""Add a new calibration point and recalculate the curve."""</span>
+    <span style="color: #1f77bb;">all_readings</span> <span style="color: #202020;">=</span> curve.readings <span style="color: #202020;">+</span> <span style="color: #008858;">[</span>new_reading<span style="color: #008858;">]</span>
+    <span style="color: #1f77bb;">slope</span>, <span style="color: #1f77bb;">intercept</span>, <span style="color: #1f77bb;">r_squared</span> <span style="color: #202020;">=</span> fit_linear_regression<span style="color: #008858;">(</span>all_readings<span style="color: #008858;">)</span>
+
+    <span style="color: #6052cf;">return</span> CalibrationCurve<span style="color: #008858;">(</span>
+        readings<span style="color: #202020;">=</span>all_readings,
+        r_squared<span style="color: #202020;">=</span>r_squared,
+        slope<span style="color: #202020;">=</span>slope,
+        intercept<span style="color: #202020;">=</span>intercept
+    <span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<pre class="example">
+None
+</pre>
+
+
+<p>
+Now if our function produces an invalid result &#x2013; even if it passes Pydantic validation &#x2013; we catch it immediately.
+</p>
+</div>
+</div>
+<div id="outline-container-class-invariants-with--invariant" class="outline-3">
+<h3 id="class-invariants-with--invariant"><span class="section-number-3">6.3.</span> Class Invariants with @invariant</h3>
+<div class="outline-text-3" id="text-class-invariants-with--invariant">
+<p>
+For data models, class invariants are particularly powerful.  They specify properties that must always hold:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">import</span> icontract
+<span style="color: #6052cf;">from</span> pydantic <span style="color: #6052cf;">import</span> BaseModel
+<span style="color: #6052cf;">import</span> numpy <span style="color: #6052cf;">as</span> np
+
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">r_squared_matches_fit</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span><span style="color: #008858;">)</span> <span style="color: #202020;">-&gt;</span> <span style="color: #ba35af;">bool</span>:
+    <span style="color: #7fff7fff7fff;">"""Invariant: R&#178; must be consistent with actual readings and coefficients."""</span>
+    <span style="color: #6052cf;">if</span> <span style="color: #ba35af;">len</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span>.readings<span style="color: #008858;">)</span> <span style="color: #202020;">&lt;</span> 2:
+        <span style="color: #6052cf;">return</span> <span style="color: #065fff;">True</span>  <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Can't verify with insufficient data
+</span>    <span style="color: #1f77bb;">concentrations</span> <span style="color: #202020;">=</span> np.array<span style="color: #008858;">(</span><span style="color: #4f54aa;">[</span>r.concentration <span style="color: #6052cf;">for</span> r <span style="color: #6052cf;">in</span> <span style="color: #6052cf;">self</span>.readings<span style="color: #4f54aa;">]</span><span style="color: #008858;">)</span>
+    <span style="color: #1f77bb;">responses</span> <span style="color: #202020;">=</span> np.array<span style="color: #008858;">(</span><span style="color: #4f54aa;">[</span>r.response <span style="color: #6052cf;">for</span> r <span style="color: #6052cf;">in</span> <span style="color: #6052cf;">self</span>.readings<span style="color: #4f54aa;">]</span><span style="color: #008858;">)</span>
+    <span style="color: #1f77bb;">predicted</span> <span style="color: #202020;">=</span> <span style="color: #6052cf;">self</span>.slope <span style="color: #202020;">*</span> concentrations <span style="color: #202020;">+</span> <span style="color: #6052cf;">self</span>.intercept
+    <span style="color: #1f77bb;">ss_res</span> <span style="color: #202020;">=</span> np.<span style="color: #ba35af;">sum</span><span style="color: #008858;">(</span><span style="color: #4f54aa;">(</span>responses <span style="color: #202020;">-</span> predicted<span style="color: #4f54aa;">)</span> <span style="color: #202020;">**</span> 2<span style="color: #008858;">)</span>
+    <span style="color: #1f77bb;">ss_tot</span> <span style="color: #202020;">=</span> np.<span style="color: #ba35af;">sum</span><span style="color: #008858;">(</span><span style="color: #4f54aa;">(</span>responses <span style="color: #202020;">-</span> np.mean<span style="color: #ba35af;">(</span>responses<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span> <span style="color: #202020;">**</span> 2<span style="color: #008858;">)</span>
+    <span style="color: #1f77bb;">calculated_r2</span> <span style="color: #202020;">=</span> 1 <span style="color: #202020;">-</span> <span style="color: #008858;">(</span>ss_res <span style="color: #202020;">/</span> ss_tot<span style="color: #008858;">)</span> <span style="color: #6052cf;">if</span> ss_tot <span style="color: #202020;">&gt;</span> 0 <span style="color: #6052cf;">else</span> 1.0
+    <span style="color: #6052cf;">return</span> <span style="color: #ba35af;">abs</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span>.r_squared <span style="color: #202020;">-</span> calculated_r2<span style="color: #008858;">)</span> <span style="color: #202020;">&lt;</span> 0.001  <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Allow for floating point
+</span>
+<span style="color: #008858;">@icontract.invariant</span><span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #6052cf;">self</span>: <span style="color: #ba35af;">len</span><span style="color: #4f54aa;">(</span><span style="color: #6052cf;">self</span>.readings<span style="color: #4f54aa;">)</span> <span style="color: #202020;">&gt;=</span> 2, <span style="color: #4250ef;">"Calibration needs at least 2 points"</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">@icontract.invariant</span><span style="color: #008858;">(</span>r_squared_matches_fit, <span style="color: #4250ef;">"R&#178; must match actual fit quality"</span><span style="color: #008858;">)</span>
+<span style="color: #6052cf;">class</span> <span style="color: #008858;">CalibrationCurve</span><span style="color: #008858;">(</span>BaseModel<span style="color: #008858;">)</span>:
+    readings: <span style="color: #ba35af;">list</span><span style="color: #008858;">[</span>CalibrationPoint<span style="color: #008858;">]</span>
+    r_squared: <span style="color: #ba35af;">float</span>
+    slope: <span style="color: #ba35af;">float</span>
+    intercept: <span style="color: #ba35af;">float</span>
+
+    <span style="color: #6052cf;">class</span> <span style="color: #008858;">Config</span>:
+        <span style="color: #1f77bb;">arbitrary_types_allowed</span> <span style="color: #202020;">=</span> <span style="color: #065fff;">True</span>
+</pre>
+</div>
+
+<pre class="example">
+None
+</pre>
+
+
+<p>
+Now any <code>CalibrationCurve</code> instance that violates our scientific invariant will raise an error immediately &#x2013; whether it's created directly, returned from a function, or modified anywhere in the system.
+</p>
+</div>
+</div>
+<div id="outline-container-a-complete-example" class="outline-3">
+<h3 id="a-complete-example"><span class="section-number-3">6.4.</span> A Complete Example</h3>
+<div class="outline-text-3" id="text-a-complete-example">
+<p>
+Let's put it all together with a realistic example from a quality control workflow:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #6052cf;">import</span> icontract
+<span style="color: #6052cf;">from</span> pydantic <span style="color: #6052cf;">import</span> BaseModel, field_validator
+<span style="color: #6052cf;">from</span> typing <span style="color: #6052cf;">import</span> Optional
+<span style="color: #6052cf;">from</span> enum <span style="color: #6052cf;">import</span> Enum
+<span style="color: #6052cf;">from</span> datetime <span style="color: #6052cf;">import</span> datetime
+<span style="color: #6052cf;">import</span> numpy <span style="color: #6052cf;">as</span> np
+
+<span style="color: #6052cf;">class</span> <span style="color: #008858;">QCStatus</span><span style="color: #008858;">(</span><span style="color: #ba35af;">str</span>, Enum<span style="color: #008858;">)</span>:
+    <span style="color: #1f77bb;">PENDING</span> <span style="color: #202020;">=</span> <span style="color: #4250ef;">"pending"</span>
+    <span style="color: #1f77bb;">VALIDATED</span> <span style="color: #202020;">=</span> <span style="color: #4250ef;">"validated"</span>
+    <span style="color: #1f77bb;">FLAGGED</span> <span style="color: #202020;">=</span> <span style="color: #4250ef;">"flagged"</span>
+    <span style="color: #1f77bb;">REJECTED</span> <span style="color: #202020;">=</span> <span style="color: #4250ef;">"rejected"</span>
+    <span style="color: #1f77bb;">APPROVED</span> <span style="color: #202020;">=</span> <span style="color: #4250ef;">"approved"</span>
+
+<span style="color: #6052cf;">class</span> <span style="color: #008858;">CalibrationPoint</span><span style="color: #008858;">(</span>BaseModel<span style="color: #008858;">)</span>:
+    concentration: <span style="color: #ba35af;">float</span>
+    response: <span style="color: #ba35af;">float</span>
+    <span style="color: #1f77bb;">replicate</span>: <span style="color: #ba35af;">int</span> <span style="color: #202020;">=</span> 1
+
+    <span style="color: #008858;">@field_validator</span><span style="color: #008858;">(</span><span style="color: #4250ef;">'concentration'</span><span style="color: #008858;">)</span>
+    @<span style="color: #ba35af;">classmethod</span>
+    <span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">validate_concentration</span><span style="color: #008858;">(</span>cls, v<span style="color: #008858;">)</span>:
+        <span style="color: #6052cf;">if</span> v <span style="color: #202020;">&lt;</span> 0:
+            <span style="color: #6052cf;">raise</span> <span style="color: #008858;">ValueError</span><span style="color: #008858;">(</span><span style="color: #4250ef;">'Concentration must be non-negative'</span><span style="color: #008858;">)</span>
+        <span style="color: #6052cf;">return</span> v
+
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">r_squared_is_consistent</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span><span style="color: #008858;">)</span> <span style="color: #202020;">-&gt;</span> <span style="color: #ba35af;">bool</span>:
+    <span style="color: #7fff7fff7fff;">"""Invariant: R&#178; must match the actual fit."""</span>
+    <span style="color: #6052cf;">if</span> <span style="color: #ba35af;">len</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span>.readings<span style="color: #008858;">)</span> <span style="color: #202020;">&lt;</span> 2:
+        <span style="color: #6052cf;">return</span> <span style="color: #065fff;">True</span>
+    <span style="color: #1f77bb;">conc</span> <span style="color: #202020;">=</span> np.array<span style="color: #008858;">(</span><span style="color: #4f54aa;">[</span>r.concentration <span style="color: #6052cf;">for</span> r <span style="color: #6052cf;">in</span> <span style="color: #6052cf;">self</span>.readings<span style="color: #4f54aa;">]</span><span style="color: #008858;">)</span>
+    <span style="color: #1f77bb;">resp</span> <span style="color: #202020;">=</span> np.array<span style="color: #008858;">(</span><span style="color: #4f54aa;">[</span>r.response <span style="color: #6052cf;">for</span> r <span style="color: #6052cf;">in</span> <span style="color: #6052cf;">self</span>.readings<span style="color: #4f54aa;">]</span><span style="color: #008858;">)</span>
+    <span style="color: #1f77bb;">pred</span> <span style="color: #202020;">=</span> <span style="color: #6052cf;">self</span>.slope <span style="color: #202020;">*</span> conc <span style="color: #202020;">+</span> <span style="color: #6052cf;">self</span>.intercept
+    <span style="color: #1f77bb;">ss_res</span> <span style="color: #202020;">=</span> np.<span style="color: #ba35af;">sum</span><span style="color: #008858;">(</span><span style="color: #4f54aa;">(</span>resp <span style="color: #202020;">-</span> pred<span style="color: #4f54aa;">)</span> <span style="color: #202020;">**</span> 2<span style="color: #008858;">)</span>
+    <span style="color: #1f77bb;">ss_tot</span> <span style="color: #202020;">=</span> np.<span style="color: #ba35af;">sum</span><span style="color: #008858;">(</span><span style="color: #4f54aa;">(</span>resp <span style="color: #202020;">-</span> np.mean<span style="color: #ba35af;">(</span>resp<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span> <span style="color: #202020;">**</span> 2<span style="color: #008858;">)</span>
+    <span style="color: #1f77bb;">calc_r2</span> <span style="color: #202020;">=</span> 1 <span style="color: #202020;">-</span> <span style="color: #008858;">(</span>ss_res <span style="color: #202020;">/</span> ss_tot<span style="color: #008858;">)</span> <span style="color: #6052cf;">if</span> ss_tot <span style="color: #202020;">&gt;</span> 0 <span style="color: #6052cf;">else</span> 1.0
+    <span style="color: #6052cf;">return</span> <span style="color: #ba35af;">abs</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span>.r_squared <span style="color: #202020;">-</span> calc_r2<span style="color: #008858;">)</span> <span style="color: #202020;">&lt;</span> 0.001
+
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">approved_has_good_r_squared</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span><span style="color: #008858;">)</span> <span style="color: #202020;">-&gt;</span> <span style="color: #ba35af;">bool</span>:
+    <span style="color: #7fff7fff7fff;">"""Invariant: approved curves must have R&#178; &gt;= 0.99."""</span>
+    <span style="color: #6052cf;">if</span> <span style="color: #6052cf;">self</span>.status <span style="color: #202020;">==</span> QCStatus.APPROVED:
+        <span style="color: #6052cf;">return</span> <span style="color: #6052cf;">self</span>.r_squared <span style="color: #202020;">&gt;=</span> 0.99
+    <span style="color: #6052cf;">return</span> <span style="color: #065fff;">True</span>
+
+<span style="color: #008858;">@icontract.invariant</span><span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #6052cf;">self</span>: <span style="color: #ba35af;">len</span><span style="color: #4f54aa;">(</span><span style="color: #6052cf;">self</span>.readings<span style="color: #4f54aa;">)</span> <span style="color: #202020;">&gt;=</span> 2, <span style="color: #4250ef;">"Need at least 2 calibration points"</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">@icontract.invariant</span><span style="color: #008858;">(</span>r_squared_is_consistent, <span style="color: #4250ef;">"R&#178; must match actual fit quality"</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">@icontract.invariant</span><span style="color: #008858;">(</span>approved_has_good_r_squared, <span style="color: #4250ef;">"Approved curves need R&#178; &gt;= 0.99"</span><span style="color: #008858;">)</span>
+<span style="color: #6052cf;">class</span> <span style="color: #008858;">CalibrationCurve</span><span style="color: #008858;">(</span>BaseModel<span style="color: #008858;">)</span>:
+    curve_id: <span style="color: #ba35af;">str</span>
+    analyst_id: <span style="color: #ba35af;">str</span>
+    readings: <span style="color: #ba35af;">list</span><span style="color: #008858;">[</span>CalibrationPoint<span style="color: #008858;">]</span>
+    slope: <span style="color: #ba35af;">float</span>
+    intercept: <span style="color: #ba35af;">float</span>
+    r_squared: <span style="color: #ba35af;">float</span>
+    <span style="color: #1f77bb;">status</span>: <span style="color: #008858;">QCStatus</span> <span style="color: #202020;">=</span> QCStatus.PENDING
+    <span style="color: #1f77bb;">reviewer_notes</span>: <span style="color: #008858;">Optional</span><span style="color: #008858;">[</span><span style="color: #ba35af;">str</span><span style="color: #008858;">]</span> <span style="color: #202020;">=</span> <span style="color: #065fff;">None</span>
+    created_at: datetime
+
+    <span style="color: #6052cf;">class</span> <span style="color: #008858;">Config</span>:
+        <span style="color: #1f77bb;">arbitrary_types_allowed</span> <span style="color: #202020;">=</span> <span style="color: #065fff;">True</span>
+
+
+<span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Function with contracts
+</span><span style="color: #008858;">@icontract.require</span><span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> curve: curve.status <span style="color: #202020;">==</span> QCStatus.PENDING,
+                   <span style="color: #4250ef;">"Can only validate pending curves"</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">@icontract.ensure</span><span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> result: result.status <span style="color: #6052cf;">in</span> <span style="color: #4f54aa;">[</span>QCStatus.VALIDATED, QCStatus.FLAGGED<span style="color: #4f54aa;">]</span>,
+                  <span style="color: #4250ef;">"Validation must result in validated or flagged status"</span><span style="color: #008858;">)</span>
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">validate_curve</span><span style="color: #008858;">(</span>curve: CalibrationCurve<span style="color: #008858;">)</span> <span style="color: #202020;">-&gt;</span> CalibrationCurve:
+    <span style="color: #7fff7fff7fff;">"""Validate a calibration curve based on R&#178; threshold."""</span>
+    <span style="color: #1f77bb;">new_status</span> <span style="color: #202020;">=</span> QCStatus.VALIDATED <span style="color: #6052cf;">if</span> curve.r_squared <span style="color: #202020;">&gt;=</span> 0.99 <span style="color: #6052cf;">else</span> QCStatus.FLAGGED
+    <span style="color: #6052cf;">return</span> CalibrationCurve<span style="color: #008858;">(</span>
+        curve_id<span style="color: #202020;">=</span>curve.curve_id,
+        analyst_id<span style="color: #202020;">=</span>curve.analyst_id,
+        readings<span style="color: #202020;">=</span>curve.readings,
+        slope<span style="color: #202020;">=</span>curve.slope,
+        intercept<span style="color: #202020;">=</span>curve.intercept,
+        r_squared<span style="color: #202020;">=</span>curve.r_squared,
+        status<span style="color: #202020;">=</span>new_status,
+        reviewer_notes<span style="color: #202020;">=</span>curve.reviewer_notes,
+        created_at<span style="color: #202020;">=</span>curve.created_at
+    <span style="color: #008858;">)</span>
+
+
+<span style="color: #008858;">@icontract.require</span><span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> curve: curve.status <span style="color: #202020;">==</span> QCStatus.VALIDATED,
+                   <span style="color: #4250ef;">"Can only approve validated curves"</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">@icontract.require</span><span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> reviewer_notes: reviewer_notes <span style="color: #6052cf;">and</span> reviewer_notes.strip<span style="color: #4f54aa;">()</span>,
+                   <span style="color: #4250ef;">"Reviewer notes required for approval"</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">@icontract.ensure</span><span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> result: result.status <span style="color: #202020;">==</span> QCStatus.APPROVED,
+                  <span style="color: #4250ef;">"Curve must be approved after approval"</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">@icontract.ensure</span><span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> result: result.reviewer_notes <span style="color: #6052cf;">is</span> <span style="color: #6052cf;">not</span> <span style="color: #065fff;">None</span>,
+                  <span style="color: #4250ef;">"Reviewer notes must be set"</span><span style="color: #008858;">)</span>
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">approve_curve</span><span style="color: #008858;">(</span>curve: CalibrationCurve, reviewer_notes: <span style="color: #ba35af;">str</span><span style="color: #008858;">)</span> <span style="color: #202020;">-&gt;</span> CalibrationCurve:
+    <span style="color: #7fff7fff7fff;">"""Approve a validated calibration curve."""</span>
+    <span style="color: #6052cf;">return</span> CalibrationCurve<span style="color: #008858;">(</span>
+        curve_id<span style="color: #202020;">=</span>curve.curve_id,
+        analyst_id<span style="color: #202020;">=</span>curve.analyst_id,
+        readings<span style="color: #202020;">=</span>curve.readings,
+        slope<span style="color: #202020;">=</span>curve.slope,
+        intercept<span style="color: #202020;">=</span>curve.intercept,
+        r_squared<span style="color: #202020;">=</span>curve.r_squared,
+        status<span style="color: #202020;">=</span>QCStatus.APPROVED,
+        reviewer_notes<span style="color: #202020;">=</span>reviewer_notes,
+        created_at<span style="color: #202020;">=</span>curve.created_at
+    <span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<pre class="example">
+None
+</pre>
+
+
+<p>
+With this setup:
+</p>
+
+<ol class="org-ol">
+<li>You cannot create a <code>CalibrationCurve</code> that violates any invariant</li>
+<li>You cannot call <code>validate_curve</code> on a non-pending curve</li>
+<li>You cannot call <code>approve_curve</code> without reviewer notes</li>
+<li>If any function returns an invalid <code>CalibrationCurve</code>, you get an immediate error</li>
+</ol>
+</div>
+</div>
+<div id="outline-container-combining-everything" class="outline-3">
+<h3 id="combining-everything"><span class="section-number-3">6.5.</span> Combining Everything</h3>
+<div class="outline-text-3" id="text-combining-everything">
+<p>
+The real power comes from combining all three approaches. Here's a complete test file that demonstrates all three techniques working together:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-python"><span style="color: #7fff7fff7fff;">"""
+Integration tests demonstrating Polyfactory, Hypothesis, and icontract together.
+
+This file is tangled from post-data-model-testing.org and can be run with:
+    pytest test_data_model_integration.py -v
+"""</span>
+<span style="color: #6052cf;">from</span> typing <span style="color: #6052cf;">import</span> Optional
+<span style="color: #6052cf;">from</span> enum <span style="color: #6052cf;">import</span> Enum
+<span style="color: #6052cf;">from</span> datetime <span style="color: #6052cf;">import</span> datetime
+
+<span style="color: #6052cf;">import</span> numpy <span style="color: #6052cf;">as</span> np
+<span style="color: #6052cf;">import</span> icontract
+<span style="color: #6052cf;">import</span> pytest
+<span style="color: #6052cf;">from</span> pydantic <span style="color: #6052cf;">import</span> BaseModel, field_validator
+<span style="color: #6052cf;">from</span> polyfactory.factories.pydantic_factory <span style="color: #6052cf;">import</span> ModelFactory
+<span style="color: #6052cf;">from</span> polyfactory <span style="color: #6052cf;">import</span> Use
+<span style="color: #6052cf;">from</span> hypothesis <span style="color: #6052cf;">import</span> given, strategies <span style="color: #6052cf;">as</span> st, settings
+
+
+<span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">=============================================================================
+</span><span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">DOMAIN MODELS (with icontract invariants)
+</span><span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">=============================================================================
+</span>
+<span style="color: #6052cf;">class</span> <span style="color: #008858;">QCStatus</span><span style="color: #008858;">(</span><span style="color: #ba35af;">str</span>, Enum<span style="color: #008858;">)</span>:
+    <span style="color: #1f77bb;">PENDING</span> <span style="color: #202020;">=</span> <span style="color: #4250ef;">"pending"</span>
+    <span style="color: #1f77bb;">VALIDATED</span> <span style="color: #202020;">=</span> <span style="color: #4250ef;">"validated"</span>
+    <span style="color: #1f77bb;">FLAGGED</span> <span style="color: #202020;">=</span> <span style="color: #4250ef;">"flagged"</span>
+    <span style="color: #1f77bb;">REJECTED</span> <span style="color: #202020;">=</span> <span style="color: #4250ef;">"rejected"</span>
+    <span style="color: #1f77bb;">APPROVED</span> <span style="color: #202020;">=</span> <span style="color: #4250ef;">"approved"</span>
+
+
+<span style="color: #6052cf;">class</span> <span style="color: #008858;">CalibrationPoint</span><span style="color: #008858;">(</span>BaseModel<span style="color: #008858;">)</span>:
+    concentration: <span style="color: #ba35af;">float</span>
+    response: <span style="color: #ba35af;">float</span>
+    <span style="color: #1f77bb;">replicate</span>: <span style="color: #ba35af;">int</span> <span style="color: #202020;">=</span> 1
+
+    <span style="color: #008858;">@field_validator</span><span style="color: #008858;">(</span><span style="color: #4250ef;">'concentration'</span><span style="color: #008858;">)</span>
+    @<span style="color: #ba35af;">classmethod</span>
+    <span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">validate_concentration</span><span style="color: #008858;">(</span>cls, v<span style="color: #008858;">)</span>:
+        <span style="color: #6052cf;">if</span> v <span style="color: #202020;">&lt;</span> 0:
+            <span style="color: #6052cf;">raise</span> <span style="color: #008858;">ValueError</span><span style="color: #008858;">(</span><span style="color: #4250ef;">'Concentration must be non-negative'</span><span style="color: #008858;">)</span>
+        <span style="color: #6052cf;">return</span> v
+
+
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">r_squared_is_consistent</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span><span style="color: #008858;">)</span> <span style="color: #202020;">-&gt;</span> <span style="color: #ba35af;">bool</span>:
+    <span style="color: #7fff7fff7fff;">"""Invariant: R&#178; must match the actual fit."""</span>
+    <span style="color: #6052cf;">if</span> <span style="color: #ba35af;">len</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span>.readings<span style="color: #008858;">)</span> <span style="color: #202020;">&lt;</span> 2:
+        <span style="color: #6052cf;">return</span> <span style="color: #065fff;">True</span>
+    <span style="color: #1f77bb;">conc</span> <span style="color: #202020;">=</span> np.array<span style="color: #008858;">(</span><span style="color: #4f54aa;">[</span>r.concentration <span style="color: #6052cf;">for</span> r <span style="color: #6052cf;">in</span> <span style="color: #6052cf;">self</span>.readings<span style="color: #4f54aa;">]</span><span style="color: #008858;">)</span>
+    <span style="color: #1f77bb;">resp</span> <span style="color: #202020;">=</span> np.array<span style="color: #008858;">(</span><span style="color: #4f54aa;">[</span>r.response <span style="color: #6052cf;">for</span> r <span style="color: #6052cf;">in</span> <span style="color: #6052cf;">self</span>.readings<span style="color: #4f54aa;">]</span><span style="color: #008858;">)</span>
+    <span style="color: #1f77bb;">pred</span> <span style="color: #202020;">=</span> <span style="color: #6052cf;">self</span>.slope <span style="color: #202020;">*</span> conc <span style="color: #202020;">+</span> <span style="color: #6052cf;">self</span>.intercept
+    <span style="color: #1f77bb;">ss_res</span> <span style="color: #202020;">=</span> np.<span style="color: #ba35af;">sum</span><span style="color: #008858;">(</span><span style="color: #4f54aa;">(</span>resp <span style="color: #202020;">-</span> pred<span style="color: #4f54aa;">)</span> <span style="color: #202020;">**</span> 2<span style="color: #008858;">)</span>
+    <span style="color: #1f77bb;">ss_tot</span> <span style="color: #202020;">=</span> np.<span style="color: #ba35af;">sum</span><span style="color: #008858;">(</span><span style="color: #4f54aa;">(</span>resp <span style="color: #202020;">-</span> np.mean<span style="color: #ba35af;">(</span>resp<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span> <span style="color: #202020;">**</span> 2<span style="color: #008858;">)</span>
+    <span style="color: #1f77bb;">calc_r2</span> <span style="color: #202020;">=</span> 1 <span style="color: #202020;">-</span> <span style="color: #008858;">(</span>ss_res <span style="color: #202020;">/</span> ss_tot<span style="color: #008858;">)</span> <span style="color: #6052cf;">if</span> ss_tot <span style="color: #202020;">&gt;</span> 0 <span style="color: #6052cf;">else</span> 1.0
+    <span style="color: #6052cf;">return</span> <span style="color: #ba35af;">abs</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span>.r_squared <span style="color: #202020;">-</span> calc_r2<span style="color: #008858;">)</span> <span style="color: #202020;">&lt;</span> 0.001
+
+
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">approved_has_good_r_squared</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span><span style="color: #008858;">)</span> <span style="color: #202020;">-&gt;</span> <span style="color: #ba35af;">bool</span>:
+    <span style="color: #7fff7fff7fff;">"""Invariant: approved curves must have R&#178; &gt;= 0.99."""</span>
+    <span style="color: #6052cf;">if</span> <span style="color: #6052cf;">self</span>.status <span style="color: #202020;">==</span> QCStatus.APPROVED:
+        <span style="color: #6052cf;">return</span> <span style="color: #6052cf;">self</span>.r_squared <span style="color: #202020;">&gt;=</span> 0.99
+    <span style="color: #6052cf;">return</span> <span style="color: #065fff;">True</span>
+
+
+<span style="color: #008858;">@icontract.invariant</span><span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> <span style="color: #6052cf;">self</span>: <span style="color: #ba35af;">len</span><span style="color: #4f54aa;">(</span><span style="color: #6052cf;">self</span>.readings<span style="color: #4f54aa;">)</span> <span style="color: #202020;">&gt;=</span> 2, <span style="color: #4250ef;">"Need at least 2 calibration points"</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">@icontract.invariant</span><span style="color: #008858;">(</span>r_squared_is_consistent, <span style="color: #4250ef;">"R&#178; must match actual fit quality"</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">@icontract.invariant</span><span style="color: #008858;">(</span>approved_has_good_r_squared, <span style="color: #4250ef;">"Approved curves need R&#178; &gt;= 0.99"</span><span style="color: #008858;">)</span>
+<span style="color: #6052cf;">class</span> <span style="color: #008858;">CalibrationCurve</span><span style="color: #008858;">(</span>BaseModel<span style="color: #008858;">)</span>:
+    curve_id: <span style="color: #ba35af;">str</span>
+    analyst_id: <span style="color: #ba35af;">str</span>
+    readings: <span style="color: #ba35af;">list</span><span style="color: #008858;">[</span>CalibrationPoint<span style="color: #008858;">]</span>
+    slope: <span style="color: #ba35af;">float</span>
+    intercept: <span style="color: #ba35af;">float</span>
+    r_squared: <span style="color: #ba35af;">float</span>
+    <span style="color: #1f77bb;">status</span>: <span style="color: #008858;">QCStatus</span> <span style="color: #202020;">=</span> QCStatus.PENDING
+    <span style="color: #1f77bb;">reviewer_notes</span>: <span style="color: #008858;">Optional</span><span style="color: #008858;">[</span><span style="color: #ba35af;">str</span><span style="color: #008858;">]</span> <span style="color: #202020;">=</span> <span style="color: #065fff;">None</span>
+    created_at: datetime
+
+    <span style="color: #6052cf;">class</span> <span style="color: #008858;">Config</span>:
+        <span style="color: #1f77bb;">arbitrary_types_allowed</span> <span style="color: #202020;">=</span> <span style="color: #065fff;">True</span>
+
+
+<span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">=============================================================================
+</span><span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">DOMAIN FUNCTIONS (with icontract pre/post conditions)
+</span><span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">=============================================================================
+</span>
+<span style="color: #008858;">@icontract.require</span><span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> curve: curve.status <span style="color: #202020;">==</span> QCStatus.PENDING,
+                   <span style="color: #4250ef;">"Can only validate pending curves"</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">@icontract.ensure</span><span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> result: result.status <span style="color: #6052cf;">in</span> <span style="color: #4f54aa;">[</span>QCStatus.VALIDATED, QCStatus.FLAGGED<span style="color: #4f54aa;">]</span>,
+                  <span style="color: #4250ef;">"Validation must result in validated or flagged status"</span><span style="color: #008858;">)</span>
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">validate_curve</span><span style="color: #008858;">(</span>curve: CalibrationCurve<span style="color: #008858;">)</span> <span style="color: #202020;">-&gt;</span> CalibrationCurve:
+    <span style="color: #7fff7fff7fff;">"""Validate a calibration curve based on R&#178; threshold."""</span>
+    <span style="color: #1f77bb;">new_status</span> <span style="color: #202020;">=</span> QCStatus.VALIDATED <span style="color: #6052cf;">if</span> curve.r_squared <span style="color: #202020;">&gt;=</span> 0.99 <span style="color: #6052cf;">else</span> QCStatus.FLAGGED
+    <span style="color: #6052cf;">return</span> CalibrationCurve<span style="color: #008858;">(</span>
+        curve_id<span style="color: #202020;">=</span>curve.curve_id,
+        analyst_id<span style="color: #202020;">=</span>curve.analyst_id,
+        readings<span style="color: #202020;">=</span>curve.readings,
+        slope<span style="color: #202020;">=</span>curve.slope,
+        intercept<span style="color: #202020;">=</span>curve.intercept,
+        r_squared<span style="color: #202020;">=</span>curve.r_squared,
+        status<span style="color: #202020;">=</span>new_status,
+        reviewer_notes<span style="color: #202020;">=</span>curve.reviewer_notes,
+        created_at<span style="color: #202020;">=</span>curve.created_at
+    <span style="color: #008858;">)</span>
+
+
+<span style="color: #008858;">@icontract.require</span><span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> curve: curve.status <span style="color: #202020;">==</span> QCStatus.VALIDATED,
+                   <span style="color: #4250ef;">"Can only approve validated curves"</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">@icontract.require</span><span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> reviewer_notes: reviewer_notes <span style="color: #6052cf;">and</span> reviewer_notes.strip<span style="color: #4f54aa;">()</span>,
+                   <span style="color: #4250ef;">"Reviewer notes required for approval"</span><span style="color: #008858;">)</span>
+<span style="color: #008858;">@icontract.ensure</span><span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span> result: result.status <span style="color: #202020;">==</span> QCStatus.APPROVED,
+                  <span style="color: #4250ef;">"Curve must be approved after approval"</span><span style="color: #008858;">)</span>
+<span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">approve_curve</span><span style="color: #008858;">(</span>curve: CalibrationCurve, reviewer_notes: <span style="color: #ba35af;">str</span><span style="color: #008858;">)</span> <span style="color: #202020;">-&gt;</span> CalibrationCurve:
+    <span style="color: #7fff7fff7fff;">"""Approve a validated calibration curve."""</span>
+    <span style="color: #6052cf;">return</span> CalibrationCurve<span style="color: #008858;">(</span>
+        curve_id<span style="color: #202020;">=</span>curve.curve_id,
+        analyst_id<span style="color: #202020;">=</span>curve.analyst_id,
+        readings<span style="color: #202020;">=</span>curve.readings,
+        slope<span style="color: #202020;">=</span>curve.slope,
+        intercept<span style="color: #202020;">=</span>curve.intercept,
+        r_squared<span style="color: #202020;">=</span>curve.r_squared,
+        status<span style="color: #202020;">=</span>QCStatus.APPROVED,
+        reviewer_notes<span style="color: #202020;">=</span>reviewer_notes,
+        created_at<span style="color: #202020;">=</span>curve.created_at
+    <span style="color: #008858;">)</span>
+
+
+<span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">=============================================================================
+</span><span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">POLYFACTORY FACTORIES
+</span><span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">=============================================================================
+</span>
+<span style="color: #6052cf;">class</span> <span style="color: #008858;">CalibrationPointFactory</span><span style="color: #008858;">(</span>ModelFactory<span style="color: #008858;">)</span>:
+    <span style="color: #1f77bb;">__model__</span> <span style="color: #202020;">=</span> CalibrationPoint
+    <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Constrain concentration to non-negative values (matching Pydantic validator)
+</span>    <span style="color: #1f77bb;">concentration</span> <span style="color: #202020;">=</span> Use<span style="color: #008858;">(</span><span style="color: #6052cf;">lambda</span>: ModelFactory.__random__.uniform<span style="color: #4f54aa;">(</span>0, 1000<span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+
+
+<span style="color: #6052cf;">class</span> <span style="color: #008858;">CalibrationCurveFactory</span><span style="color: #008858;">(</span>ModelFactory<span style="color: #008858;">)</span>:
+    <span style="color: #1f77bb;">__model__</span> <span style="color: #202020;">=</span> CalibrationCurve
+
+    @<span style="color: #ba35af;">classmethod</span>
+    <span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">build</span><span style="color: #008858;">(</span>cls, <span style="color: #202020;">**</span>kwargs<span style="color: #008858;">)</span>:
+        <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Generate readings that produce a valid fit
+</span>        <span style="color: #1f77bb;">readings</span> <span style="color: #202020;">=</span> kwargs.get<span style="color: #008858;">(</span><span style="color: #4250ef;">'readings'</span><span style="color: #008858;">)</span> <span style="color: #6052cf;">or</span> <span style="color: #008858;">[</span>
+            CalibrationPointFactory.build<span style="color: #4f54aa;">(</span>concentration<span style="color: #202020;">=</span><span style="color: #ba35af;">float</span><span style="color: #ba35af;">(</span>i<span style="color: #ba35af;">)</span>, response<span style="color: #202020;">=</span><span style="color: #ba35af;">float</span><span style="color: #ba35af;">(</span>i <span style="color: #202020;">*</span> 2.5 <span style="color: #202020;">+</span> 1.0<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span>
+            <span style="color: #6052cf;">for</span> i <span style="color: #6052cf;">in</span> <span style="color: #ba35af;">range</span><span style="color: #4f54aa;">(</span>5<span style="color: #4f54aa;">)</span>
+        <span style="color: #008858;">]</span>
+        <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Calculate actual fit parameters
+</span>        <span style="color: #1f77bb;">conc</span> <span style="color: #202020;">=</span> np.array<span style="color: #008858;">(</span><span style="color: #4f54aa;">[</span>r.concentration <span style="color: #6052cf;">for</span> r <span style="color: #6052cf;">in</span> readings<span style="color: #4f54aa;">]</span><span style="color: #008858;">)</span>
+        <span style="color: #1f77bb;">resp</span> <span style="color: #202020;">=</span> np.array<span style="color: #008858;">(</span><span style="color: #4f54aa;">[</span>r.response <span style="color: #6052cf;">for</span> r <span style="color: #6052cf;">in</span> readings<span style="color: #4f54aa;">]</span><span style="color: #008858;">)</span>
+        <span style="color: #1f77bb;">slope</span>, <span style="color: #1f77bb;">intercept</span> <span style="color: #202020;">=</span> np.polyfit<span style="color: #008858;">(</span>conc, resp, 1<span style="color: #008858;">)</span>
+        <span style="color: #1f77bb;">pred</span> <span style="color: #202020;">=</span> slope <span style="color: #202020;">*</span> conc <span style="color: #202020;">+</span> intercept
+        <span style="color: #1f77bb;">ss_res</span> <span style="color: #202020;">=</span> np.<span style="color: #ba35af;">sum</span><span style="color: #008858;">(</span><span style="color: #4f54aa;">(</span>resp <span style="color: #202020;">-</span> pred<span style="color: #4f54aa;">)</span> <span style="color: #202020;">**</span> 2<span style="color: #008858;">)</span>
+        <span style="color: #1f77bb;">ss_tot</span> <span style="color: #202020;">=</span> np.<span style="color: #ba35af;">sum</span><span style="color: #008858;">(</span><span style="color: #4f54aa;">(</span>resp <span style="color: #202020;">-</span> np.mean<span style="color: #ba35af;">(</span>resp<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span> <span style="color: #202020;">**</span> 2<span style="color: #008858;">)</span>
+        <span style="color: #1f77bb;">r_squared</span> <span style="color: #202020;">=</span> 1 <span style="color: #202020;">-</span> <span style="color: #008858;">(</span>ss_res <span style="color: #202020;">/</span> ss_tot<span style="color: #008858;">)</span> <span style="color: #6052cf;">if</span> ss_tot <span style="color: #202020;">&gt;</span> 0 <span style="color: #6052cf;">else</span> 1.0
+
+        <span style="color: #6052cf;">return</span> <span style="color: #ba35af;">super</span><span style="color: #008858;">()</span>.build<span style="color: #008858;">(</span>
+            readings<span style="color: #202020;">=</span>readings,
+            slope<span style="color: #202020;">=</span>slope,
+            intercept<span style="color: #202020;">=</span>intercept,
+            r_squared<span style="color: #202020;">=</span>r_squared,
+            <span style="color: #202020;">**</span><span style="color: #4f54aa;">{</span>k: v <span style="color: #6052cf;">for</span> k, v <span style="color: #6052cf;">in</span> kwargs.items<span style="color: #ba35af;">()</span> <span style="color: #6052cf;">if</span> k <span style="color: #6052cf;">not</span> <span style="color: #6052cf;">in</span> <span style="color: #ba35af;">[</span><span style="color: #4250ef;">'readings'</span>, <span style="color: #4250ef;">'slope'</span>, <span style="color: #4250ef;">'intercept'</span>, <span style="color: #4250ef;">'r_squared'</span><span style="color: #ba35af;">]</span><span style="color: #4f54aa;">}</span>
+        <span style="color: #008858;">)</span>
+
+
+<span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">=============================================================================
+</span><span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">TESTS
+</span><span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">=============================================================================
+</span>
+<span style="color: #6052cf;">class</span> <span style="color: #008858;">TestPolyfactoryCoverage</span>:
+    <span style="color: #7fff7fff7fff;">"""Tests using Polyfactory's systematic coverage."""</span>
+
+    <span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">test_qc_workflow_all_combinations</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span><span style="color: #008858;">)</span>:
+        <span style="color: #7fff7fff7fff;">"""Test QC workflow with polyfactory coverage - structural edge cases.
+
+        Note: We iterate over QCStatus values manually because CalibrationCurve
+        has complex invariants (R&#178; consistency, minimum readings) that coverage()
+        can't satisfy automatically. This demonstrates intentional structural
+        coverage of the state machine.
+        """</span>
+        <span style="color: #1f77bb;">tested_statuses</span> <span style="color: #202020;">=</span> <span style="color: #008858;">[]</span>
+
+        <span style="color: #6052cf;">for</span> status <span style="color: #6052cf;">in</span> QCStatus:
+            <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Build a valid curve with this status
+</span>            <span style="color: #1f77bb;">curve</span> <span style="color: #202020;">=</span> CalibrationCurveFactory.build<span style="color: #008858;">(</span>status<span style="color: #202020;">=</span>status<span style="color: #008858;">)</span>
+            tested_statuses.append<span style="color: #008858;">(</span>status<span style="color: #008858;">)</span>
+
+            <span style="color: #6052cf;">if</span> curve.status <span style="color: #202020;">==</span> QCStatus.PENDING:
+                <span style="color: #1f77bb;">validated</span> <span style="color: #202020;">=</span> validate_curve<span style="color: #008858;">(</span>curve<span style="color: #008858;">)</span>
+                <span style="color: #6052cf;">assert</span> validated.status <span style="color: #6052cf;">in</span> <span style="color: #008858;">[</span>QCStatus.VALIDATED, QCStatus.FLAGGED<span style="color: #008858;">]</span>
+
+                <span style="color: #6052cf;">if</span> validated.status <span style="color: #202020;">==</span> QCStatus.VALIDATED:
+                    <span style="color: #1f77bb;">approved</span> <span style="color: #202020;">=</span> approve_curve<span style="color: #008858;">(</span>validated, <span style="color: #4250ef;">"Meets all QC criteria"</span><span style="color: #008858;">)</span>
+                    <span style="color: #6052cf;">assert</span> approved.status <span style="color: #202020;">==</span> QCStatus.APPROVED
+                    <span style="color: #6052cf;">assert</span> approved.reviewer_notes <span style="color: #6052cf;">is</span> <span style="color: #6052cf;">not</span> <span style="color: #065fff;">None</span>
+
+        <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Verify we tested all status values
+</span>        <span style="color: #6052cf;">assert</span> <span style="color: #ba35af;">set</span><span style="color: #008858;">(</span>tested_statuses<span style="color: #008858;">)</span> <span style="color: #202020;">==</span> <span style="color: #ba35af;">set</span><span style="color: #008858;">(</span>QCStatus<span style="color: #008858;">)</span>
+
+
+<span style="color: #6052cf;">class</span> <span style="color: #008858;">TestHypothesisProperties</span>:
+    <span style="color: #7fff7fff7fff;">"""Property-based tests using Hypothesis."""</span>
+
+    <span style="color: #008858;">@given</span><span style="color: #008858;">(</span>st.builds<span style="color: #4f54aa;">(</span>
+        CalibrationPoint,
+        concentration<span style="color: #202020;">=</span>st.floats<span style="color: #ba35af;">(</span>min_value<span style="color: #202020;">=</span>0, max_value<span style="color: #202020;">=</span>1000, allow_nan<span style="color: #202020;">=</span><span style="color: #065fff;">False</span><span style="color: #ba35af;">)</span>,
+        response<span style="color: #202020;">=</span>st.floats<span style="color: #ba35af;">(</span>min_value<span style="color: #202020;">=</span>0, max_value<span style="color: #202020;">=</span>10000, allow_nan<span style="color: #202020;">=</span><span style="color: #065fff;">False</span><span style="color: #ba35af;">)</span>,
+        replicate<span style="color: #202020;">=</span>st.integers<span style="color: #ba35af;">(</span>min_value<span style="color: #202020;">=</span>1, max_value<span style="color: #202020;">=</span>10<span style="color: #ba35af;">)</span>
+    <span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+    <span style="color: #008858;">@settings</span><span style="color: #008858;">(</span>max_examples<span style="color: #202020;">=</span>50<span style="color: #008858;">)</span>
+    <span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">test_calibration_point_concentration_non_negative</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span>, point: CalibrationPoint<span style="color: #008858;">)</span>:
+        <span style="color: #7fff7fff7fff;">"""Hypothesis: concentration must be non-negative."""</span>
+        <span style="color: #6052cf;">assert</span> point.concentration <span style="color: #202020;">&gt;=</span> 0
+
+    <span style="color: #008858;">@given</span><span style="color: #008858;">(</span>st.builds<span style="color: #4f54aa;">(</span>
+        CalibrationPoint,
+        concentration<span style="color: #202020;">=</span>st.floats<span style="color: #ba35af;">(</span>min_value<span style="color: #202020;">=</span>0, max_value<span style="color: #202020;">=</span>1000, allow_nan<span style="color: #202020;">=</span><span style="color: #065fff;">False</span><span style="color: #ba35af;">)</span>,
+        response<span style="color: #202020;">=</span>st.floats<span style="color: #ba35af;">(</span>min_value<span style="color: #202020;">=</span>0, max_value<span style="color: #202020;">=</span>10000, allow_nan<span style="color: #202020;">=</span><span style="color: #065fff;">False</span><span style="color: #ba35af;">)</span>,
+        replicate<span style="color: #202020;">=</span>st.integers<span style="color: #ba35af;">(</span>min_value<span style="color: #202020;">=</span>1, max_value<span style="color: #202020;">=</span>10<span style="color: #ba35af;">)</span>
+    <span style="color: #4f54aa;">)</span><span style="color: #008858;">)</span>
+    <span style="color: #008858;">@settings</span><span style="color: #008858;">(</span>max_examples<span style="color: #202020;">=</span>50<span style="color: #008858;">)</span>
+    <span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">test_calibration_point_response_is_finite</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span>, point: CalibrationPoint<span style="color: #008858;">)</span>:
+        <span style="color: #7fff7fff7fff;">"""Hypothesis: response values are finite numbers."""</span>
+        <span style="color: #6052cf;">assert</span> np.isfinite<span style="color: #008858;">(</span>point.response<span style="color: #008858;">)</span>
+
+
+<span style="color: #6052cf;">class</span> <span style="color: #008858;">TestIcontractInvariants</span>:
+    <span style="color: #7fff7fff7fff;">"""Tests verifying icontract catches invalid states."""</span>
+
+    <span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">test_contracts_catch_invalid_r_squared</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span><span style="color: #008858;">)</span>:
+        <span style="color: #7fff7fff7fff;">"""Verify contracts catch scientifically invalid R&#178; values."""</span>
+        <span style="color: #1f77bb;">readings</span> <span style="color: #202020;">=</span> <span style="color: #008858;">[</span>
+            CalibrationPoint<span style="color: #4f54aa;">(</span>concentration<span style="color: #202020;">=</span>1.0, response<span style="color: #202020;">=</span>2.5<span style="color: #4f54aa;">)</span>,
+            CalibrationPoint<span style="color: #4f54aa;">(</span>concentration<span style="color: #202020;">=</span>2.0, response<span style="color: #202020;">=</span>5.0<span style="color: #4f54aa;">)</span>,
+        <span style="color: #008858;">]</span>
+
+        <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Try to create a curve with fake R&#178; that doesn't match the data
+</span>        <span style="color: #6052cf;">with</span> pytest.raises<span style="color: #008858;">(</span>icontract.ViolationError<span style="color: #008858;">)</span> <span style="color: #6052cf;">as</span> exc_info:
+            CalibrationCurve<span style="color: #008858;">(</span>
+                curve_id<span style="color: #202020;">=</span><span style="color: #4250ef;">"cal-001"</span>,
+                analyst_id<span style="color: #202020;">=</span><span style="color: #4250ef;">"analyst-1"</span>,
+                readings<span style="color: #202020;">=</span>readings,
+                slope<span style="color: #202020;">=</span>2.5,
+                intercept<span style="color: #202020;">=</span>0.0,
+                r_squared<span style="color: #202020;">=</span>0.5,  <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Wrong! Actual R&#178; is ~1.0
+</span>                created_at<span style="color: #202020;">=</span>datetime.now<span style="color: #4f54aa;">()</span>
+            <span style="color: #008858;">)</span>
+        <span style="color: #6052cf;">assert</span> <span style="color: #4250ef;">"R&#178; must match actual fit quality"</span> <span style="color: #6052cf;">in</span> <span style="color: #ba35af;">str</span><span style="color: #008858;">(</span>exc_info.value<span style="color: #008858;">)</span>
+
+    <span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">test_contracts_require_minimum_readings</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span><span style="color: #008858;">)</span>:
+        <span style="color: #7fff7fff7fff;">"""Verify contracts require at least 2 calibration points."""</span>
+        <span style="color: #6052cf;">with</span> pytest.raises<span style="color: #008858;">(</span>icontract.ViolationError<span style="color: #008858;">)</span> <span style="color: #6052cf;">as</span> exc_info:
+            CalibrationCurve<span style="color: #008858;">(</span>
+                curve_id<span style="color: #202020;">=</span><span style="color: #4250ef;">"cal-002"</span>,
+                analyst_id<span style="color: #202020;">=</span><span style="color: #4250ef;">"analyst-1"</span>,
+                readings<span style="color: #202020;">=</span><span style="color: #4f54aa;">[</span>CalibrationPoint<span style="color: #ba35af;">(</span>concentration<span style="color: #202020;">=</span>1.0, response<span style="color: #202020;">=</span>2.5<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">]</span>,  <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Only 1!
+</span>                slope<span style="color: #202020;">=</span>2.5,
+                intercept<span style="color: #202020;">=</span>0.0,
+                r_squared<span style="color: #202020;">=</span>1.0,
+                created_at<span style="color: #202020;">=</span>datetime.now<span style="color: #4f54aa;">()</span>
+            <span style="color: #008858;">)</span>
+        <span style="color: #6052cf;">assert</span> <span style="color: #4250ef;">"Need at least 2 calibration points"</span> <span style="color: #6052cf;">in</span> <span style="color: #ba35af;">str</span><span style="color: #008858;">(</span>exc_info.value<span style="color: #008858;">)</span>
+
+    <span style="color: #6052cf;">def</span> <span style="color: #cf25aa;">test_validate_requires_pending_status</span><span style="color: #008858;">(</span><span style="color: #6052cf;">self</span><span style="color: #008858;">)</span>:
+        <span style="color: #7fff7fff7fff;">"""Verify validate_curve requires pending status."""</span>
+        <span style="color: #1f77bb;">readings</span> <span style="color: #202020;">=</span> <span style="color: #008858;">[</span>
+            CalibrationPointFactory.build<span style="color: #4f54aa;">(</span>concentration<span style="color: #202020;">=</span><span style="color: #ba35af;">float</span><span style="color: #ba35af;">(</span>i<span style="color: #ba35af;">)</span>, response<span style="color: #202020;">=</span><span style="color: #ba35af;">float</span><span style="color: #ba35af;">(</span>i <span style="color: #202020;">*</span> 2.5 <span style="color: #202020;">+</span> 1.0<span style="color: #ba35af;">)</span><span style="color: #4f54aa;">)</span>
+            <span style="color: #6052cf;">for</span> i <span style="color: #6052cf;">in</span> <span style="color: #ba35af;">range</span><span style="color: #4f54aa;">(</span>5<span style="color: #4f54aa;">)</span>
+        <span style="color: #008858;">]</span>
+        <span style="color: #1f77bb;">conc</span> <span style="color: #202020;">=</span> np.array<span style="color: #008858;">(</span><span style="color: #4f54aa;">[</span>r.concentration <span style="color: #6052cf;">for</span> r <span style="color: #6052cf;">in</span> readings<span style="color: #4f54aa;">]</span><span style="color: #008858;">)</span>
+        <span style="color: #1f77bb;">resp</span> <span style="color: #202020;">=</span> np.array<span style="color: #008858;">(</span><span style="color: #4f54aa;">[</span>r.response <span style="color: #6052cf;">for</span> r <span style="color: #6052cf;">in</span> readings<span style="color: #4f54aa;">]</span><span style="color: #008858;">)</span>
+        <span style="color: #1f77bb;">slope</span>, <span style="color: #1f77bb;">intercept</span> <span style="color: #202020;">=</span> np.polyfit<span style="color: #008858;">(</span>conc, resp, 1<span style="color: #008858;">)</span>
+
+        <span style="color: #1f77bb;">curve</span> <span style="color: #202020;">=</span> CalibrationCurve<span style="color: #008858;">(</span>
+            curve_id<span style="color: #202020;">=</span><span style="color: #4250ef;">"cal-003"</span>,
+            analyst_id<span style="color: #202020;">=</span><span style="color: #4250ef;">"analyst-1"</span>,
+            readings<span style="color: #202020;">=</span>readings,
+            slope<span style="color: #202020;">=</span>slope,
+            intercept<span style="color: #202020;">=</span>intercept,
+            r_squared<span style="color: #202020;">=</span>1.0,
+            status<span style="color: #202020;">=</span>QCStatus.VALIDATED,  <span style="color: #a65f6a;"># </span><span style="color: #7fff7fff7fff;">Not pending!
+</span>            created_at<span style="color: #202020;">=</span>datetime.now<span style="color: #4f54aa;">()</span>
+        <span style="color: #008858;">)</span>
+
+        <span style="color: #6052cf;">with</span> pytest.raises<span style="color: #008858;">(</span>icontract.ViolationError<span style="color: #008858;">)</span> <span style="color: #6052cf;">as</span> exc_info:
+            validate_curve<span style="color: #008858;">(</span>curve<span style="color: #008858;">)</span>
+        <span style="color: #6052cf;">assert</span> <span style="color: #4250ef;">"Can only validate pending curves"</span> <span style="color: #6052cf;">in</span> <span style="color: #ba35af;">str</span><span style="color: #008858;">(</span>exc_info.value<span style="color: #008858;">)</span>
+</pre>
+</div>
+
+<p>
+Now we run the tests with pytest:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-bash"><span style="color: #ba35af;">cd</span> ~/projects/lab-data &amp;&amp; poetry run pytest test_data_model_integration.py -vvvv -q --disable-warnings --tb=short 2&gt;&amp;1
+</pre>
+</div>
+
+<div class="org-src-container">
+<pre class="src src-bash">============================= test session <span style="color: #1f77bb;">starts</span> ==============================
+platform darwin -- Python 3.11.6, pytest-9.0.2, pluggy-1.6.0 -- ~/projects/lab-data/.venv/bin/python
+cachedir: .pytest_cache
+hypothesis profile <span style="color: #4250ef;">'default'</span>
+rootdir: ~/projects/lab-data
+configfile: pyproject.toml
+plugins: Faker-37.11.0, hypothesis-6.142.3
+collecting ... collected 6 items
+
+test_data_model_integration.py::TestPolyfactoryCoverage::test_qc_workflow_all_combinations PASSED <span style="color: #008858;">[</span> 16%<span style="color: #008858;">]</span>
+test_data_model_integration.py::TestHypothesisProperties::test_calibration_point_concentration_non_negative PASSED <span style="color: #008858;">[</span> 33%<span style="color: #008858;">]</span>
+test_data_model_integration.py::TestHypothesisProperties::test_calibration_point_response_is_finite PASSED <span style="color: #008858;">[</span> 50%<span style="color: #008858;">]</span>
+test_data_model_integration.py::TestIcontractInvariants::test_contracts_catch_invalid_r_squared PASSED <span style="color: #008858;">[</span> 66%<span style="color: #008858;">]</span>
+test_data_model_integration.py::TestIcontractInvariants::test_contracts_require_minimum_readings PASSED <span style="color: #008858;">[</span> 83%<span style="color: #008858;">]</span>
+test_data_model_integration.py::TestIcontractInvariants::test_validate_requires_pending_status PASSED <span style="color: #008858;">[</span>100%<span style="color: #008858;">]</span>
+
+======================== 6 passed, 3 warnings<span style="color: #6052cf;"> in</span> 1.40s =========================
+</pre>
+</div>
+</div>
+</div>
+<div id="outline-container-orgb92991f" class="outline-3">
+<h3 id="orgb92991f"><span class="section-number-3">6.6.</span> Caveats with icontract</h3>
+<div class="outline-text-3" id="text-6-6">
+<p>
+<b>An honest caveat:</b> icontract has the <b>same opacity problem</b> as <code>@model_validator</code>.  An <code>@invariant</code> is arbitrary Python &#x2013; it does not serialize to Avro, JSON Schema, or Protobuf either.  Moving the logic out of Pydantic doesn't make it visible to downstream consumers; it just stops it from polluting the schema export.  If a downstream service in another language needs to enforce "R² matches the fit", you still have to re-implement it there (or push the check into a shared validation service).  This is a real limit of <i>any</i> in-process invariant approach &#x2013; the alternative is consumer-driven contract testing (Pact and friends), which is a different toolchain entirely and out of scope here.
+</p>
+
+<p>
+<b>And a runtime cost.</b> <code>@invariant</code> checks run on <i>every</i> method call on the instance, not just construction.  The <code>r_squared_is_consistent</code> check below does a numpy polyfit on every invocation; on a hot path (a Kafka consumer processing thousands of messages per second) this is a real cost.  Note that <code>python -O</code> does <i>not</i> help here &#x2013; icontract raises <code>ViolationError</code> unconditionally and does not piggyback on <code>assert</code>.  The right knobs are icontract's own <code>enabled</code> argument on each contract, the <code>ICONTRACT_SLOW</code> environment variable for gating expensive checks, or building two configurations of your application.  Either way: if you switch contracts off in prod, your "runtime safety net" is only a <i>test-time</i> safety net, and you need to be honest with yourself about that.
+</p>
+</div>
+</div>
+<div id="outline-container-org7b03dc0" class="outline-3">
+<h3 id="org7b03dc0"><span class="section-number-3">6.7.</span> Alternatives to runtime contract enforcement</h3>
+<div class="outline-text-3" id="text-6-7">
+<p>
+<b>Alternatives worth weighing.</b>  Before reaching for runtime contracts, three other approaches deserve a serious look:
+</p>
+
+<ul class="org-ul">
+<li><b>Schema-first with codegen</b>.  Treat Avro/Protobuf/JSON Schema as the source of truth and generate Pydantic (or your language's equivalent) from it.  Cross-system drift becomes structurally impossible because there's only one definition.  This is the right answer when your data crosses many language boundaries.  Its weakness is exactly the one this post is about: schema languages can't express cross-field invariants either, so you still need <i>something</i> for "R² must match the fit."</li>
+<li><b>Consumer-driven contract testing</b> (Pact and friends).  Push the enforcement to the boundary between services rather than inside any one of them.  This is the right answer when the question is "do producer and consumer agree?"  It's the wrong answer when the question is "is this single object internally coherent?", which is what we have here.</li>
+<li><b>In-process invariants</b> (icontract, <code>@model_validator</code>, plain assertions in <code>__init__</code>).  Cheapest to add, lives next to the data, and &#x2013; as discussed above &#x2013; invisible to anything outside your Python process.</li>
+</ul>
+
+<p>
+These are not mutually exclusive.  A mature system typically has schema-first definitions at the wire, CDC tests at the service boundaries, and in-process invariants for the rules that live entirely inside one bounded context.  This post is about that last layer.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-conclusion" class="outline-2">
+<h2 id="conclusion"><span class="section-number-2">7.</span> Conclusion&#xa0;&#xa0;&#xa0;<span class="tag"><span class="summary">summary</span></span></h2>
+<div class="outline-text-2" id="text-conclusion">
+<p>
+The example here is a calibration curve, but the pattern is not domain-specific.  Anywhere a data model carries a rule the type system can't express, the same three layers apply:
+</p>
+
+<ul class="org-ul">
+<li>An <code>Order</code> where <code>discount &lt;</code> subtotal=, <code>tax</code> is a function of <code>subtotal - discount</code>, and <code>total</code> is the sum.  Pydantic accepts any three floats; only a cross-field check rejects the inconsistent invoice.</li>
+<li>An <code>OAuthToken</code> where the granted <code>scopes</code> must be a subset of the client's <code>allowed_scopes</code>, and <code>expires_at &gt; issued_at</code>.  Each field is structurally fine in isolation.</li>
+<li>An inventory <code>StockMovement</code> where <code>on_hand_after = on_hand_before + delta</code>.  Off-by-one in a service layer produces a "valid" object that silently corrupts every downstream report.</li>
+</ul>
+
+<p>
+In each case the bug looks the same as the calibration-curve bug: every field passes its own validator, the JSON serialises cleanly, and the wrongness only shows up when you ask whether the fields agree with each other.  That is the bug class this stack is for.
+</p>
+
+<p>
+The three layers, each catching a different class:
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">Technique</th>
+<th scope="col" class="org-left">Catches</th>
+<th scope="col" class="org-left">When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left">Polyfactory</td>
+<td class="org-left">Structural combinations</td>
+<td class="org-left">Test generation</td>
+</tr>
+
+<tr>
+<td class="org-left">Hypothesis</td>
+<td class="org-left">Value-level edge cases</td>
+<td class="org-left">Test execution</td>
+</tr>
+
+<tr>
+<td class="org-left">icontract</td>
+<td class="org-left">Cross-field invariants</td>
+<td class="org-left">Runtime</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+Three independent failure modes, three independent tools.  Start with polyfactory's <code>coverage()</code> for structural completeness.  Add Hypothesis for value-level probing.  Use icontract for invariants that can't be expressed in types &#x2013; the swapped <code>slope</code> and <code>intercept</code>, the <code>discount &gt; subtotal</code>, the <code>StockMovement</code> that doesn't add up.
+</p>
+</div>
+</div>
+<div id="outline-container-tldr" class="outline-2">
+<h2 id="tldr"><span class="section-number-2">8.</span> tldr</h2>
+<div class="outline-text-2" id="text-tldr">
+<p>
+<b>TLDR</b>: A modest Pydantic model &#x2013; a dozen fields with a few enums and optionals &#x2013; has <a href="https://www.chiply.dev/#growth-analysis">7,680 valid structural shapes</a>.  Your tests probably cover four of them.  This post is a three-layer pattern for closing that gap &#x2013; and an honest accounting of where each layer does and doesn't earn its keep.
+</p>
+
+<p>
+<a href="https://www.chiply.dev/#property-based-testing-with-polyfactory">Polyfactory's <code>coverage()</code></a> automates 1-way structural partition coverage so you stop hand-writing fixtures for "every enum value × every nullable state".  <a href="https://www.chiply.dev/#value-level-testing-with-hypothesis">Hypothesis</a> adds value-level probing &#x2013; boundary floats, NaN, unicode &#x2013; and shrinks failing cases to minimal examples.  <a href="https://www.chiply.dev/#design-by-contract-with-icontract">icontract</a> enforces <a href="https://www.chiply.dev/#the-testing-gap--when-models-aren-t-enough">cross-field invariants</a> (like "R² must match the actual fit") that no type system or serializable schema can express.
+</p>
+
+<p>
+The <a href="https://www.chiply.dev/#a-complete-example">worked example</a> is a scientific calibration curve, with all three tools running in a real pytest file you can copy.  The post is also explicit about the limits: equivalence partitioning has been standard since the 1970s, <code>@invariant</code> has the same schema-opacity problem as <code>@model_validator</code>, and runtime contracts cost real CPU on hot paths.
+</p>
+</div>
+</div>
+<div id="footnotes">
+<h2 class="footnotes">Footnotes: </h2>
+<div id="text-footnotes">
+
+<div class="footdef"><sup><a id="fn.1" class="footnum" href="https://www.chiply.dev/#fnr.1" role="doc-backlink">1</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Data standards are the connective tissue of cross-system integration, and in my experience the right default is to use them all the way down &#x2013; as the source of truth, not as a downstream artefact.  You don't necessarily write the schema files by hand; they can be generated from Python (e.g. from Pydantic models).  But if you go that route, it is essential that every constraint your in-memory model enforces also appears in the exported schema.  Anything that doesn't survive serialisation is a constraint your downstream consumers cannot see.
+</p></div></div>
+
+
+</div>
+</div>

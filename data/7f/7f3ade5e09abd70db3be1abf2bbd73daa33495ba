@@ -1,0 +1,745 @@
+
+
+<div id="outline-container-about" class="outline-2">
+<h2 id="about"><span class="section-number-2">1.</span> About&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="completion">completion</span></span></h2>
+<div class="outline-text-2" id="text-about">
+
+<div id="org11ebfbb" class="figure">
+<p><img src="https://www.chiply.dev/images/vompeccc-spot-banner.jpeg" alt="vompeccc-spot-banner.jpeg" />
+</p>
+<p><span class="figure-number">Figure 1: </span>JPEG produced with <a href="https://openai.com/dall-e-3">DALL-E 3</a></p>
+</div>
+
+<p>
+This is the third post in a series on Emacs completion.  The <a href="https://www.chiply.dev/post-icr-primer">first post</a> argued that <a href="https://www.chiply.dev/post-icr-primer#what-is-incremental-completing-read-">Incremental Completing Read</a> (ICR) is not merely a UI convenience but a <i>structural</i> property of an interface, and that Emacs is one of the few environments where completion is exposed as a programmable <a href="https://www.chiply.dev/post-icr-primer#why-icr-matters-more-in-emacs-than-anywhere-else">substrate</a> rather than a sealed UI.  The <a href="https://www.chiply.dev/post-vompeccc">second post</a> broke the substrate into eight packages (collectively <a href="https://www.chiply.dev/post-vompeccc#vompeccc-framework">VOMPECCC</a>), each solving one of the <a href="https://www.chiply.dev/post-vompeccc#hidden-complexity">six orthogonal concerns</a> of a complete completion system.
+</p>
+
+<p>
+In this post, I show, concretely, what it looks like when you <i>build</i> with VOMPECCC, by walking through the code of <a href="https://github.com/chiply/spot"><code>spot</code></a>, a Spotify client I implemented as a pure ICR application in Emacs.
+</p>
+
+<p>
+A word I'll use throughout this post to refer to the use of VOMPECCC in <code>spot</code> is <i>shim</i>, and it is worth qualifying that.  The whole package is about 1,100 non-blank, non-comment lines of Lisp<sup><a id="fnr.loc" class="footref" href="https://www.chiply.dev/#fn.loc" role="doc-backlink">1</a></sup>.  Roughly 635 of those is infrastructure any Spotify client would need regardless of its UI choices: OAuth with refresh, HTTP transport with error surfacing, a cached search layer, a currently-playing mode-line, a config surface, player-control commands, blah blah blah.  <i>The shim is the rest</i>: 493 lines across exactly three files (<code>spot-consult.el</code>, <code>spot-marginalia.el</code>, <code>spot-embark.el</code>) whose entire job is to feed candidates into <a href="https://www.chiply.dev/post-vompeccc#consult">Consult</a> (<a href="https://github.com/minad/consult">source</a>), annotate them with <a href="https://www.chiply.dev/post-vompeccc#marginalia">Marginalia</a> (<a href="https://github.com/minad/marginalia">source</a>), and attach actions to them through <a href="https://www.chiply.dev/post-vompeccc#embark">Embark</a> (<a href="https://github.com/oantolin/embark">source</a>).  When I say <code>spot</code> is a shim, I mean those three files, and I'm emphasizing the fact that there is relatively little code.  The rest of <code>spot</code> is plumbing that has nothing to do with the completion substrate.
+</p>
+
+<p>
+<code>spot</code> implements no custom UI.  It has no tabulated-list buffer, no custom keymap for navigation, no rendering code.  Every interaction surface; the search prompt, the candidate display, the annotations, and the action menu; is rented from the completion substrate by the 493-line shim.
+</p>
+
+<p>
+This post is about the code.  Instead of cataloging <code>spot</code>'s features (I'll do that when I publish the package to Melpa), I want to show <i>how the code actually hangs together on top of VOMPECCC</i>, with verbatim snippets mapped onto the interaction they produce.  If the previous two posts were the <i>why</i> and the <i>what</i>, this one is the <i>how</i>, with a working application to ground the pattern.
+</p>
+</div>
+</div>
+<div id="outline-container-demonstration" class="outline-2">
+<h2 id="demonstration"><span class="section-number-2">2.</span> The Demonstration&#xa0;&#xa0;&#xa0;<span class="tag"><span class="consult">consult</span>&#xa0;<span class="marginalia">marginalia</span>&#xa0;<span class="embark">embark</span></span></h2>
+<div class="outline-text-2" id="text-demonstration">
+<p>
+Before any code, here is the concrete task the video is solving: I am trying to find a <a href="https://en.wikipedia.org/wiki/J_Dilla">J Dilla</a> song whose title I can't remember; all I recall is that the word <i>don't</i> is somewhere in the track name.  The entire post revolves around this one video, so it is worth watching before reading on.  Everything that follows is a line-by-line breakdown of the code that produces what you are about to see.  In the upper right hand side of my emacs (in the tab-bar), you'll see the key-bindings and, more importantly, the commands I am invoking to drive <code>spot</code>.  (To make this clip easier to digest, you can play, pause, scrub, view in full screen, or view as "Picture in Picture" use the video controls).
+</p>
+
+<video src="https://www.chiply.dev/videos/vompeccc-spot-demo.mp4" data-interactive-video>
+</video>
+
+<p>
+Here is what happens in the clip:
+</p>
+
+<ol class="org-ol">
+<li><b>I invoke <code>spot-consult-search</code> and type <code>j dilla</code>.</b>  Each keystroke fires an async query against the Spotify Web API, and the result set is streamed into the minibuffer.  That is <a href="https://www.chiply.dev/post-vompeccc#consult">Consult</a>.  In my emacs config, <code>Vertico</code><sup><a id="fnr.vertico" class="footref" href="https://www.chiply.dev/#fn.vertico" role="doc-backlink">2</a></sup> renders the candidate set vertically so the per-row metadata is legible.</li>
+<li><b>I use Spotify's query parameters to widen the result set per type.</b>  Spotify's search endpoint caps results per content type, so I append parameter flags (<code>--type=track --limit=50</code>, etc.) to ask for a fatter haul across tracks, albums, and artists.  The candidates are streamed back through <code>Consult</code> exactly as before, just more of them.</li>
+<li><b>I type <code>,</code>, the <code>consult-async-split-style</code> character, to switch from remote search to local ICR.</b>  Everything before the comma continues to be the API query; everything after is a local narrowing pattern that matches against the candidate set already in hand.  No further Spotify requests are issued, and each incremental keystroke only filters the rows <code>Consult</code> is already holding.</li>
+<li><b>I type <code>dont</code> (no apostrophe) looking for the song.</b>  The default matching is literal, so "dont" doesn't match "Don't".  Zero candidates.  The corpus contains the song; my pattern just doesn't.  (You thought I did this by mistake didn't you 😜?  It actually highlights why fuzzy matching is so important.)</li>
+<li><b>I backspace and prefix the query with <code>~</code></b>, the <code>Orderless</code><sup><a id="fnr.orderless" class="footref" href="https://www.chiply.dev/#fn.orderless" role="doc-backlink">3</a></sup> dispatcher for fuzzy matching.  <code>~dont</code> now matches "Don't Cry" (and others) because fuzzy matching tolerates the missing apostrophe.  The search set is unchanged; I swapped matching styles without re-querying Spotify.  This may sound like a small feature, but consider how much a little fuzz widens the match space of your input strings.  This is espacially important in an application like Spotify where entity names can be long and difficult to remember.</li>
+<li><b>I append <code>@donuts</code></b>, the <code>Orderless</code> dispatcher for matching against the <code>Marginalia</code> annotation column rather than the candidate name.  That narrows the surviving candidates to tracks whose <i>annotation</i> mentions "donuts" (i.e., tracks on Dilla's <i>Donuts</i> album, my personal favourite), even though the word "donuts" never appears in any track <i>title</i>.  The song I was looking for is right there. (note my <code>orderless-component-separator</code> is also ",")</li>
+<li><b>With the track selected, I invoke <code>Embark</code> (<code>embark-act</code>) and press <code>P</code> to play.</b>  The <code>P</code> binding dispatches to <code>spot-action--generic-play-uri</code>, which pulls the track's URI off the candidate's <code>multi-data</code> property and sends a PUT to the Spotify player.  The song starts playing; no further navigation required.</li>
+</ol>
+
+<p>
+Three VOMPECCC packages are doing the work: <a href="https://www.chiply.dev/post-vompeccc#consult">Consult</a> (the async streaming + the split-character handoff to local ICR), <a href="https://www.chiply.dev/post-vompeccc#marginalia">Marginalia</a> (the metadata column the <code>@</code> dispatcher just narrowed against), and <a href="https://www.chiply.dev/post-vompeccc#embark">Embark</a> (the action menu that allows you to play the track, list the album's other tracks, or add it to a playlist).  The whole rest of this post is an argument that the code required to make this happen is pleasantly concise, because none of those capabilities (asynchronous search with narrowing, metadata annotation, annotation-aware fuzzy filtering, or contextual actions) needed to be <i>built</i>.  They already exist in the VOMPECCC framework, and <code>spot</code>'s only job is to feed them data.
+</p>
+</div>
+</div>
+<div id="outline-container-anatomy" class="outline-2">
+<h2 id="anatomy"><span class="section-number-2">3.</span> Anatomy of spot&#xa0;&#xa0;&#xa0;<span class="tag"><span class="structure">structure</span>&#xa0;<span class="modularity">modularity</span></span></h2>
+<div class="outline-text-2" id="text-anatomy">
+<p>
+<code>spot</code> is organized so that each file corresponds to one concern.  This is deliberate: the architecture mirrors the <a href="https://www.chiply.dev/post-vompeccc#vompeccc-framework">modularity</a> of VOMPECCC itself, not because I was trying to be cute (I'm cute enough 👺), but because when your substrate is modular, consuming it modularly is the lowest-friction path.
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-left" />
+
+<col  class="org-right" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">File</th>
+<th scope="col" class="org-left">Responsibility</th>
+<th scope="col" class="org-left">Substrate package</th>
+<th scope="col" class="org-right">LoC</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>spot-auth.el</code></td>
+<td class="org-left">OAuth2 authorization + automatic token refresh timer</td>
+<td class="org-left">(none)</td>
+<td class="org-right">65</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>spot-generic-query.el</code></td>
+<td class="org-left">HTTP request plumbing (sync + async, error surfacing)</td>
+<td class="org-left">(none)</td>
+<td class="org-right">88</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>spot-search.el</code></td>
+<td class="org-left">Cached search against the Spotify API</td>
+<td class="org-left">(none)</td>
+<td class="org-right">100</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>spot-generic-action.el</code></td>
+<td class="org-left">Player control commands (play/pause/next/previous)</td>
+<td class="org-left">(none)</td>
+<td class="org-right">51</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>spot-mode-line.el</code></td>
+<td class="org-left">Currently-playing display</td>
+<td class="org-left">(none)</td>
+<td class="org-right">115</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>spot-var.el</code></td>
+<td class="org-left">Configuration variables (endpoints, credentials, etc.)</td>
+<td class="org-left">(none)</td>
+<td class="org-right">127</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>spot-util.el</code></td>
+<td class="org-left">Alist/hash-table conversions, candidate propertize</td>
+<td class="org-left">(the glue)</td>
+<td class="org-right">52</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>spot-consult.el</code></td>
+<td class="org-left">Seven async Consult sources + <code>consult--multi</code> entry</td>
+<td class="org-left">Consult</td>
+<td class="org-right">194</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>spot-marginalia.el</code></td>
+<td class="org-left">Annotation functions per content type</td>
+<td class="org-left">Marginalia</td>
+<td class="org-right">159</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>spot-embark.el</code></td>
+<td class="org-left">Keymaps and actions per content type</td>
+<td class="org-left">Embark</td>
+<td class="org-right">140</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>spot.el</code></td>
+<td class="org-left"><code>spot-mode</code>: wires registries + timers in and out</td>
+<td class="org-left">(integration)</td>
+<td class="org-right">37</td>
+</tr>
+
+<tr>
+<td class="org-left"><b>Total</b></td>
+<td class="org-left">&#xa0;</td>
+<td class="org-left">&#xa0;</td>
+<td class="org-right"><b>1128</b></td>
+</tr>
+</tbody>
+</table>
+
+<p>
+<br />
+</p>
+
+<p>
+The breakdown is the whole point of the <i>shim</i> framing.  The three substrate-facing files (194 + 159 + 140 = 493 lines) are the part that actually integrates with VOMPECCC.  None of that is UI code; there is no UI code in <code>spot</code>.  Every pixel the user sees comes from <code>Consult</code>, <code>Marginalia</code>, <code>Embark</code>, or whatever the user has slotted in below them.
+</p>
+
+<p>
+One caveat on the 194-line figure for <code>spot-consult.el</code>: roughly 105 of those lines are a 7-way parallel triplet (one source definition, one history variable, and one completion function per Spotify content type), varying only in the narrow key and the <code>:category</code> symbol.  A small macro (<code>spot-define-consult-source</code>) would collapse the 105 lines into 7 invocations plus a ~25-line definition, for 30-35 lines total.  The honest <code>Consult</code>-facing line count, with redundancy factored out, is closer to 115 than 194, and the whole shim closer to 420 than 493.  
+</p>
+
+<p>
+The reason I didn't write this macro is because it would muddy the concrete depiction of the VOMPECCC APIs here, and honestly, I tend to avoid over-macroizing as it creates new and confusing APIs over well-established and intuitive APIs.
+</p>
+</div>
+</div>
+<div id="outline-container-candidates-as-currency" class="outline-2">
+<h2 id="candidates-as-currency"><span class="section-number-2">4.</span> Candidates as Shared Currency&#xa0;&#xa0;&#xa0;<span class="tag"><span class="candidates">candidates</span></span></h2>
+<div class="outline-text-2" id="text-candidates-as-currency">
+<p>
+Before looking at any of the three VOMPECCC layers individually, there is one piece of code that makes the entire integration possible.  It is a short function, and if you understand it, you understand how <code>Consult</code>, <code>Marginalia</code>, and <code>Embark</code> cooperate without knowing anything about each other.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(defun spot--propertize-items (tables)
+  "Propertize a list of hash TABLES for display in completion.
+Each table is expected to have `name' and `type' keys.  Names are
+truncated for display per `spot-candidate-max-width'; the full
+name remains accessible via `multi-data'."
+  (-map
+   (lambda (table)
+     (propertize
+      (spot--truncate-name (ht-get table 'name))
+      'category (intern (ht-get table 'type))
+      'multi-data table))
+   tables))
+</pre>
+</div>
+
+<p>
+Every candidate that <code>spot</code> hands to <code>Consult</code> is a <b>string</b> (the Spotify item's name) carrying two <b>text properties</b>:
+</p>
+
+<ul class="org-ul">
+<li><code>category</code> is one of <code>album</code>, <code>artist</code>, <code>track</code>, <code>playlist</code>, <code>show</code>, <code>episode</code>, or <code>audiobook</code>.  Emacs's completion metadata protocol uses this property to route candidates to the right annotator and the right action keymap.  <code>Marginalia</code> reads it to pick an annotator; <code>Embark</code> reads it to pick a keymap.  <i>The two packages never talk to each other, and yet they agree on every candidate's type</i>, because both are reading the same Emacs-standard property.</li>
+<li><code>multi-data</code> is the raw hash table the Spotify API returned for this item: the full JSON response with every field the API exposes.  <code>Marginalia</code>'s annotator reads from it to format the margin; <code>Embark</code>'s actions read from it to execute playback, to navigate to an album's tracks, to add to a playlist.  The candidate <i>is</i> the full record; the name is just the visible handle.  The name <code>multi-data</code> is <code>spot</code>'s own designation, not a <code>Consult</code> or <code>Marginalia</code> convention (the <code>multi-</code> prefix is unrelated to <code>consult--multi</code>); any symbol would have worked.  What <i>is</i> conventional is attaching the domain record to the candidate via <code>propertize</code> in the first place.</li>
+</ul>
+
+<blockquote class="pull-quote pull-right">
+<p>
+<code>Marginalia</code> and <code>Embark</code> never talk to each other.  They both read the same text property on the same candidate, and that is enough.
+</p>
+</blockquote>
+
+<p>
+That is the entire integration surface: <b>One string</b> (display name) and <b>two props</b> (category and metadata).  Everything else (the async fetching, the narrowing, the annotation columns, the action menu) is handled by VOMPECCC, keyed on those two properties.  This is a key take away for those looking to build with VOMPECCC: build your candidates like this and you will have a good time on the mountain.
+</p>
+
+<p>
+This is what I meant in the <a href="https://www.chiply.dev/post-icr-primer">first post</a> when I called completion a substrate rather than a UI.  A UI would be "here is a widget, bind data to it."  A substrate is "here is a common currency (candidates with standard properties); tools that speak the currency can be mixed freely."
+</p>
+</div>
+</div>
+<div id="outline-container-consult" class="outline-2">
+<h2 id="consult"><span class="section-number-2">5.</span> Consult: Defining the Search Surface&#xa0;&#xa0;&#xa0;<span class="tag"><span class="consult">consult</span>&#xa0;<span class="async">async</span>&#xa0;<span class="narrowing">narrowing</span></span></h2>
+<div class="outline-text-2" id="text-consult">
+<p>
+<a href="https://www.chiply.dev/post-vompeccc#consult">Consult</a> is <code>spot</code>'s frontdoor.  It gives me three things I would otherwise have had to build from scratch: async candidate streaming, multi-source unification with narrowing keys, history, and probably other things I'm forgetting.  Here is one of the seven source definitions <code>spot</code> uses:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(defvar spot--consult-source-track
+  `(:async ,(consult--dynamic-collection
+             #'spot--consult-completion-function-consult-track
+             :min-input 1)
+    :name "Track"
+    :narrow ?t
+    :category track
+    :history spot--history-source-track)
+  "Consult source for Spotify tracks.")
+</pre>
+</div>
+
+<p>
+A <code>Consult</code> source is just a plist.  The interesting keys are:
+</p>
+
+<ul class="org-ul">
+<li><code>:async</code> is the candidate stream.  <code>consult--dynamic-collection</code> is the de-facto extension point third-party packages have settled on for async sources, despite the double-dash that conventionally marks it internal<sup><a id="fnr.consult-extension" class="footref" href="https://www.chiply.dev/#fn.consult-extension" role="doc-backlink">4</a></sup>.  It wraps a function that takes the current minibuffer input and returns a list of candidates.  <code>Consult</code> handles the debouncing and the "only recompute when the input changes" logic on its side; my code just has to produce candidates for a given query.  <code>:min-input 1</code> prevents a search on an empty query.  This is the <a href="https://www.chiply.dev/post-vompeccc#consult">two-level async filtering</a> that <code>Consult</code> is designed around: the external tool (Spotify's API, in this case) handles the expensive filtering against its own corpus, and my completion style (<code>Orderless</code>, if I have it) narrows the returned set locally.</li>
+<li><code>:narrow ?t</code> binds the narrowing key.  In the video, I could have pressed <code>t SPC</code> when running <code>spot-consult-search</code>, and the session would have been scoped to tracks only, and would have avoided querying the other sources.  I didn't implement narrowing; <code>Consult</code> did.  I just declared which character maps to which source!</li>
+<li><code>:category track</code> is the property that will propagate onto every candidate from this source.  This is the <i>same</i> <code>category</code> property that <code>spot--propertize-items</code> stamps on individual candidates, and it is the hinge that <code>Marginalia</code> and <code>Embark</code> both key off.</li>
+<li><code>:history</code> gives me free persistent search history for this source, isolated from the other sources.</li>
+</ul>
+
+<p>
+The completion function itself is trivial because all the work happens in <code>spot-search.el</code>:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(defun spot--consult-completion-function-consult-track (query)
+  "Return track candidates for QUERY."
+  (spot--search-cached-and-locked query spot--mutex spot--cache)
+  spot--candidates-track)
+</pre>
+</div>
+
+<p>
+Seven of these functions exist, one per content type, all identical except for which global they return.  The heavy lifting (the HTTP call, the cache, the propertization) is shared.  Each source is effectively a <i>view</i> onto a single search result split by type.
+</p>
+
+<p>
+Putting all seven sources together into one interface is also trivial:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(defvar spot--search-sources
+  '(spot--consult-source-album spot--consult-source-artist
+    spot--consult-source-playlist spot--consult-source-track
+    spot--consult-source-show spot--consult-source-episode
+    spot--consult-source-audiobook)
+  "List of consult sources for Spotify search.")
+
+;;;###autoload
+(defun spot-consult-search (&amp;optional initial)
+  "Search Spotify with consult multi-source completion.
+Optional INITIAL provides initial input."
+  (interactive)
+  (consult--multi
+   spot--search-sources
+   :history '(:input spot--consult-search-search-history)
+   :initial initial))
+</pre>
+</div>
+
+<p>
+This is the command you saw in the video.  <code>consult--multi</code> takes the list of sources, unifies their candidates into a single list, and wires the narrowing keys.  Seven heterogeneous content types, one prompt, one keystroke to filter to any subset, async throughout, with per-source history.
+</p>
+
+<blockquote class="pull-quote pull-left">
+<p>
+Without <code>Consult</code> I would need: a separate candidate display, an async debouncer, a narrowing mechanism, per-source history buffers, and some way to visually distinguish content types in a single list.
+</p>
+</blockquote>
+
+<p>
+Compare this to the counterfactual.  Without <code>Consult</code> I would need: a separate candidate display, an async debouncer, a narrowing mechanism, per-source history buffers, and some way to visually distinguish content types in a single list.  And because <code>Consult</code> uses the standard <code>completing-read</code> contract, <i>every</i> minibuffer feature my Emacs already has (<code>Vertico</code>'s display, <code>Orderless</code>'s matching, <code>Prescient</code>'s sorting) applies to <code>spot</code> with zero integration code.
+</p>
+</div>
+</div>
+<div id="outline-container-cache" class="outline-2">
+<h2 id="cache"><span class="section-number-2">6.</span> Why the Cache?&#xa0;&#xa0;&#xa0;<span class="tag"><span class="async">async</span>&#xa0;<span class="ratelimits">ratelimits</span></span></h2>
+<div class="outline-text-2" id="text-cache">
+<p>
+I have been brushing past a detail of <code>spot-consult.el</code> that deserves its own section, because it is the honest <i>cost</i> of building on an async-on-every-keystroke substrate.  <code>consult--dynamic-collection</code> wires the completion function to the minibuffer such that it is invoked on (a debounced version of) every keystroke the user types.  For <code>spot</code>, each invocation issues an HTTP request to Spotify's Web API, receives a mixed-type result set, splits it across the seven global candidate lists, and returns the slice relevant to the calling source.  That is the hot path.  And the hot path is a rate-limited network call.
+</p>
+
+<p>
+Spotify's Web API is rate-limited 🙃.  Exact limits are dynamic and not publicly documented in detail, but the envelope is small enough that a rapid-typing ICR session can hit it quickly.  Consider the baseline: typing <code>radiohead</code> fires a completion call for each prefix the user's typing pauses on (<code>Consult</code>'s <code>consult-async-input-debounce</code> and <code>consult-async-input-throttle</code> collapse runs of keystrokes into a smaller set of actually-issued calls, but realistically that still leaves several distinct prefixes per word).  Now add the common real-world pattern of typing too far, backspacing a few characters, and retyping: the same query string is re-issued within the same search session.  Without a cache, each repetition burns a request, but with a cache keyed on the raw query string, repeats are actually free (or at least as cheap as a cache hit):
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(defun spot--search-cached (query cache)
+  "Search for QUERY, using CACHE to avoid duplicate requests."
+  (when (not (ht-get cache query))
+    (let ((results (spot--propertize-items
+                    (spot--union-search-items
+                     (spot--search-items query)))))
+      (ht-set cache query results)))
+  (let ((results (ht-get cache query)))
+    (spot--set-search-candidates results)))
+</pre>
+</div>
+
+<p>
+The cache is a hash table from query strings to propertized candidate lists.  It lives for the life of the Emacs session, so not only backspace-and-retype within one search but also the <i>next</i> search session that hits the same prefix is instant.  The memory cost is negligible (a few hundred candidates per query, small hash tables for each) and the request-budget win is real.  And if you find yourself listening to the same music over and over, then you'll have snappier results when you go down familiar paths.
+</p>
+
+<blockquote class="pull-quote pull-left">
+<p>
+Async-on-every-keystroke against a remote corpus is the feature.  A query-string cache is the bill.
+</p>
+</blockquote>
+
+<p>
+This is the honest <i>consumer</i> tax of the substrate.  The <a href="https://www.chiply.dev/post-icr-primer">first post</a> sold you on ICR by promising that <a href="https://www.chiply.dev/post-icr-primer#the-cognitive-cost-argument">the interaction scales constantly regardless of how big the underlying corpus gets</a>.  That claim depends on async sources that fire on every keystroke against a remote corpus, and that in turn means you as package author inherit rate-limit pressure your users never see.  <code>Consult</code> gives you the debouncer, the display, the narrowing keys, and the stale-response discarding on its side of the protocol.  The cache is what you owe back on your side when your candidate source is a rate-limited network API rather than a local list, and it is <i>exactly</i> the kind of infrastructure that does not belong in <code>Consult</code> itself (because <code>Consult</code> has no way to know your backend is rate-limited, or which queries are equivalent enough to cache together).
+</p>
+</div>
+</div>
+<div id="outline-container-marginalia" class="outline-2">
+<h2 id="marginalia"><span class="section-number-2">7.</span> Marginalia: Promoting Candidates into Informed Choices&#xa0;&#xa0;&#xa0;<span class="tag"><span class="marginalia">marginalia</span></span></h2>
+<div class="outline-text-2" id="text-marginalia">
+<p>
+If you watch the video carefully, each track in the candidate list is followed by a horizontally aligned column of fields: <code>#&lt;track-number&gt;</code>, artist, a <code>M:SS</code> duration, album name, album type, release date.  Each field is rendered to a fixed width in its own face, so numbers and dates and names land as visually distinct columns rather than getting mashed together with a delimiter.  Small glyph prefixes (<code>#</code> for counts, <code>★</code> for popularity, <code>♥</code> for followers) disambiguate otherwise bare numbers.  That column is provided by <a href="https://www.chiply.dev/post-vompeccc#marginalia">Marginalia</a>, and it comes from one function:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(defun spot--annotate-track (cand)
+  "Annotate track CAND with number, artist, duration, album, type, and date.
+The track number is prefixed with `#' and duration rendered as M:SS."
+  (let ((data (get-text-property 0 'multi-data cand)))
+    (marginalia--fields
+     ((spot--format-count (ht-get data 'track_number))
+      :format "#%s" :truncate 5 :face 'spot-marginalia-number)
+     ((spot--annotation-field (spot--first-name (ht-get data 'artists)))
+      :truncate 25 :face 'spot-marginalia-artist)
+     ((spot--format-duration (ht-get data 'duration_ms))
+      :truncate 7 :face 'spot-marginalia-number)
+     ((spot--annotation-field (ht-get* data 'album 'name))
+      :truncate 30 :face 'spot-marginalia-album)
+     ((spot--annotation-field (ht-get* data 'album 'album_type))
+      :truncate 8 :face 'spot-marginalia-type)
+     ((spot--annotation-field (ht-get* data 'album 'release_date))
+      :truncate 10 :face 'spot-marginalia-date))))
+</pre>
+</div>
+
+<p>
+The first line is the only plumbing: <code>(get-text-property 0 'multi-data cand)</code> pulls the full Spotify API response off the candidate (exactly the hash table <code>spot--propertize-items</code> stashed earlier), and everything after it is <code>Marginalia</code>'s own <code>marginalia--fields</code> macro doing the formatting.  <code>marginalia--fields</code> handles the alignment, the per-field truncation, and the face application.  The only thing my code does is declare which <i>fields</i> of the Spotify payload go in which <i>columns</i> with which <i>faces</i>.  This is another substrate borrow hiding in plain sight: <code>Marginalia</code> registers the annotator <i>and</i> formats its output.  I never wrote a single character of alignment, padding, or colourisation logic.  The annotator reached into <code>multi-data</code> for its fields, <code>Marginalia</code>'s macro did the cosmetic work, and <code>Marginalia</code> never had to know about Spotify's data model.
+</p>
+
+<p>
+<code>spot</code> ships seven annotators.  Each one is a domain-specific projection of a single Spotify response type onto a display string.  Albums surface artist, release date, and track count, artists surface popularity and follower count, shows surface publisher, media type, and episode count; and all this context is really important, especially if you are 'browsing'.  The annotators are independent of the search code, independent of the actions code, and independent of each other.
+</p>
+
+<p>
+Registering them with <code>Marginalia</code> is three lines of bookkeeping:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(defvar spot--marginalia-annotator-entries
+  '((album spot--annotate-album none)
+    (artist spot--annotate-artist none)
+    (playlist spot--annotate-playlist none)
+    (track spot--annotate-track none)
+    (show spot--annotate-show none)
+    (episode spot--annotate-episode none)
+    (audiobook spot--annotate-audiobook none))
+  "List of marginalia annotator entries registered by spot.")
+
+(defun spot--setup-marginalia ()
+  "Register spot annotators with marginalia."
+  (dolist (entry spot--marginalia-annotator-entries)
+    (add-to-list 'marginalia-annotators entry)))
+</pre>
+</div>
+
+<p>
+The <code>spot--marginalia-annotator-entries</code> list keys on the <code>category</code> symbol (<code>album</code>, <code>artist</code>, and so on), the very same symbols the <code>Consult</code> sources stamp onto their candidates.  <code>Marginalia</code> looks up the category of the current candidate in <code>marginalia-annotators</code>, finds the entry, and runs the annotator.  No <code>spot</code> code is in that path.  I only had to declare the mapping.
+</p>
+
+<p>
+This is where one of the most interesting benefits of the second post shows up concretely.  <a href="https://www.chiply.dev/post-vompeccc#marginalia">That post mentioned</a> that because <code>Marginalia</code> annotations are themselves searchable, <code>Orderless</code>'s <code>@</code> dispatcher lets you match against annotation text.  <code>spot</code> did not ship this feature.  <code>Orderless</code> and <code>Marginalia</code> did, for free, because I stamped the annotation onto the candidate in the right way.
+</p>
+</div>
+</div>
+<div id="outline-container-four-levels-of-narrowing" class="outline-2">
+<h2 id="four-levels-of-narrowing"><span class="section-number-2">8.</span> The Four Levels of Narrowing&#xa0;&#xa0;&#xa0;<span class="tag"><span class="narrowing">narrowing</span>&#xa0;<span class="orderless">orderless</span>&#xa0;<span class="consult">consult</span></span></h2>
+<div class="outline-text-2" id="text-four-levels-of-narrowing">
+<p>
+The walkthrough at the top of this post shows three different characters doing three superficially similar jobs: <code>,</code> (narrow the Spotify result set without issuing a new remote request), <code>~</code> (switch to fuzzy matching), and <code>@</code> (match against the <code>Marginalia</code> annotation column rather than the candidate name).  To a reader who has internalized the modularity argument of the series, these are <i>three different packages each owning one lever</i>, but when you see them one after another in a single search prompt, it is easy to assume they are variations on the same theme.
+</p>
+
+<p>
+<a href="https://www.reddit.com/r/emacs/comments/1srni92/a_vompeccc_case_study_spotify_as_pure_icr_in_emacs/ohrx5k6/"><code>u/Strickinato</code> pointed out on Reddit</a> that step 3 of the walkthrough broke their mental model in a useful way.  Their initial read was that <code>,</code> would match against the annotations; which is actually what <code>Orderless</code>'s <code>&amp;</code> dispatcher does (remapped to <code>@</code> in my config).  Reasoning through <i>why</i> that expectation was wrong led them to a crisp taxonomy worth reproducing here, lightly adapted, because it names something the walkthrough shows but never quite spells out.
+</p>
+
+<ol class="org-ol">
+<li><i>Remote search.</i>  Everything <i>before</i> the <code>consult-async-split-style</code> character is the string sent to the external backend; Spotify's Web API, in this case.  The backend runs its own search, over its own corpus, under its own matching rules.  Nothing in Emacs has <i>seen</i> this corpus; <code>Consult</code> is just the transport.  (Step 2 of the demo showed a sub-variant of this: Spotify-specific <i>flags</i> like <code>--type=track --limit=50</code> are appended to the remote query to reshape <i>how</i> the backend searches, rather than <i>what</i> it searches against.  Same level; different lever on the same backend.)</li>
+<li><i>Candidate narrowing.</i>  Everything <i>after</i> the split character is matched against the candidates <code>Consult</code> is already holding.  No more remote requests fire.  Each keystroke filters the in-hand set by candidate <i>name</i> under whatever completion style you have configured (<code>Orderless</code>, <code>flex</code>, <code>basic</code>, whatever).  This is the level at which your everyday completion-style intuitions apply; step 3 of the demo switches to this mode the moment I type the comma.</li>
+<li><i>Annotation narrowing.</i>  <code>Orderless</code>'s <code>orderless-annotation</code> dispatcher (the <code>&amp;</code> character by default, remapped to <code>@</code> in my config via <code>orderless-affix-dispatch-alist</code>) matches against the <code>Marginalia</code> column rather than the candidate name.  Step 6 of the demo is exactly this: <code>@donuts</code> narrows to tracks whose annotation mentions "donuts", even though no track <i>title</i> contains the word.  This is the level at which <code>Orderless</code> and <code>Marginalia</code> interoperate without either knowing about the other.</li>
+<li><i>Hidden-metadata narrowing.</i>  <a href="https://www.reddit.com/r/emacs/comments/1srni92/a_vompeccc_case_study_spotify_as_pure_icr_in_emacs/ohtcn2b/"><code>u/JDRiverRun</code> added</a> a fourth: <code>orderless-kwd</code> exposes keyword-prefixed filters that match against metadata which is <i>not even displayed</i>.  Their example: in <code>M-x</code>, type <code>org :doc:table</code> and the candidate list narrows to commands whose <i>docstring</i> mentions "table", even when the docstring never appears on screen.  This is the most interesting level to me, because it clarifies that "the candidate" (the visible text) and "what is searchable about the candidate" are two different things, and the substrate lets a package declare <i>which facets of a record are filterable</i> without committing to <i>which facets are visible</i>.</li>
+</ol>
+
+<blockquote class="pull-quote pull-right">
+<p>
+Four levels, four packages cooperating.  No one of them implements more than one.
+</p>
+</blockquote>
+
+<p>
+<code>Consult</code> owns the split that separates 1 from 2; the active completion style (<code>Orderless</code>, <code>flex</code>, and so on) owns the matching in 2; <code>Marginalia</code> supplies the content that 3 matches against; <code>orderless-kwd</code> (shipped with <code>Orderless</code>) owns 4.  The original confusion (<i>"surely the comma filters annotations too?"</i>) is, in hindsight, the sharpest demonstration of the modularity on offer: if one character <i>had</i> been responsible for two of these levels, the substrate would be more tangled, and VOMPECCC's central claim would be weaker.
+</p>
+</div>
+</div>
+<div id="outline-container-embark" class="outline-2">
+<h2 id="embark"><span class="section-number-2">9.</span> Embark: The Action Layer&#xa0;&#xa0;&#xa0;<span class="tag"><span class="embark">embark</span>&#xa0;<span class="composition">composition</span></span></h2>
+<div class="outline-text-2" id="text-embark">
+<p>
+The third leg of <code>spot</code>'s tripod is <a href="https://www.chiply.dev/post-vompeccc#embark">Embark</a>.  In the video, pressing the <code>Embark</code> action key on any candidate surfaces a menu of single-letter actions appropriate to <i>that kind</i> of candidate: <code>P</code> plays it, <code>s</code> shows its raw data, <code>t</code> lists its tracks (on albums and artists), <code>+</code> adds it to a playlist (on tracks).  Each of those actions is a one-function definition in <code>spot-embark.el</code>, and their binding to candidates is declarative.
+</p>
+
+<p>
+The simplest action is <code>play</code>:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(defun spot-action--generic-play-uri (item)
+  "Play the Spotify item represented by ITEM."
+  (let* ((table (get-text-property 0 'multi-data item))
+         (type (ht-get table 'type))
+         (offset (cond
+                  ((string= type "track") `(("uri" . ,(ht-get* table 'uri))))
+                  ((string= type "playlist") '(("position" . 0)))
+                  ((string= type "album") '(("position" . 0)))
+                  ((string= type "artist") nil)))
+         (context_uri (cond
+                       ((string= type "track") (ht-get* table 'album 'uri))
+                       ((string= type "playlist") (ht-get* table 'uri))
+                       ((string= type "album") (ht-get* table 'uri))
+                       ((string= type "artist") (ht-get* table 'uri))))
+         ...
+         (spot-request-async
+          :method "PUT"
+          :url spot-player-play-url ...))))
+</pre>
+</div>
+
+<p>
+Same pattern as the annotators: <code>(get-text-property 0 'multi-data item)</code> pulls the full hash table off the candidate, and the rest is Spotify domain logic.  <code>Embark</code> invokes my action with the candidate that was highlighted; my action handles the HTTP.
+</p>
+
+<p>
+The keymap wiring is also just bookkeeping:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(defvar-keymap spot-embark-track-keymap
+  :parent embark-general-map
+  :doc "Keymap for Spotify track actions.")
+
+;; ... one keymap per content type ...
+
+(defvar spot--embark-keymap-entries
+  '((album . spot-embark-album-keymap)
+    (artist . spot-embark-artist-keymap)
+    (playlist . spot-embark-playlist-keymap)
+    (track . spot-embark-track-keymap)
+    (show . spot-embark-show-keymap)
+    (episode . spot-embark-episode-keymap)
+    (audiobook . spot-embark-audiobook-keymap)
+    ...))
+
+(dolist (map (list spot-embark-artist-keymap spot-embark-album-keymap
+                   spot-embark-playlist-keymap spot-embark-track-keymap
+                   ...))
+  (define-key map "s" #'spot-action--generic-show-data)
+  (define-key map "P" #'spot-action--generic-play-uri))
+
+(define-key spot-embark-track-keymap "+" #'spot-action--add-track-to-playlist)
+(define-key spot-embark-album-keymap  "t" #'spot-action--list-album-tracks)
+(define-key spot-embark-artist-keymap "t" #'spot-action--list-artist-tracks)
+(define-key spot-embark-playlist-keymap "t" #'spot-action--list-playlist-tracks)
+</pre>
+</div>
+
+<p>
+Again, the key keys off <code>category</code>.  <code>Embark</code> looks up the current candidate's <code>category</code> in <code>embark-keymap-alist</code>, finds the matching keymap, opens it.  Every layer of this integration is the same trick: a candidate carries a <code>category</code> property, and the substrate routes based on it.  All three VOMPECCC packages, working on the same candidates, sharing the same category convention, never importing each other.
+</p>
+</div>
+<div id="outline-container-composition" class="outline-3">
+<h3 id="composition"><span class="section-number-3">9.1.</span> Composition: When an Action Opens Another Search&#xa0;&#xa0;&#xa0;<span class="tag"><span class="composition">composition</span>&#xa0;<span class="chaining">chaining</span></span></h3>
+<div class="outline-text-3" id="text-composition">
+<p>
+One action in particular is worth reading slowly, because it closes the loop the <a href="https://www.chiply.dev/post-icr-primer#a-thought-exercise--how-much-of-computing-fits-inside-icr-">thought exercise</a> in the first post opened:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">(defun spot-action--list-album-tracks (item)
+  "Search for tracks on the album represented by ITEM."
+  (let* ((table (get-text-property 0 'multi-data item))
+         (album-name (ht-get* table 'name))
+         (artist-name (ht-get* (nth 0 (ht-get* table 'artists)) 'name)))
+    (spot-consult-search
+     (concat
+      "album:" album-name
+      " "
+      "artist:" artist-name " -- --type=track"))))
+</pre>
+</div>
+
+<p>
+This action runs when I am in a completion session, run <code>Embark</code> on an album candidate, and press <code>t</code>.  It extracts the album name and artist from the <code>multi-data</code>, builds a Spotify query using Spotify's field-filter syntax (<code>album:X artist:Y</code>), and calls <code>spot-consult-search</code> again: the same entry point the user invoked initially.
+</p>
+
+<blockquote class="pull-quote pull-left">
+<p>
+<code>Embark</code> action on a <code>Consult</code> candidate launches a new <code>Consult</code> session, scoped to that candidate.  Three lines of Lisp.  The whole "chain ICRs to compose workflows" argument from Post 1, made concrete.
+</p>
+</blockquote>
+
+<p>
+Nice!!!  What just happened?  An <code>Embark</code> action on a candidate produced by a <code>Consult</code> source launched a new <code>Consult</code> session, scoped to the selected candidate, in the same substrate, with the same annotators, and the same available actions.  The <a href="https://www.chiply.dev/post-icr-primer#a-thought-exercise--how-much-of-computing-fits-inside-icr-">chaining pattern from the first post</a> ("ICR to pick a thing, which scopes the candidate set for the next ICR") is literally three lines of <code>spot</code> code, because the substrate composes oh so cleanly with itself.
+</p>
+
+<p>
+The first post described this as the shell's <code>git branch | fzf | xargs git checkout</code> pattern in miniature.  In <code>spot</code>, the pipe is <code>embark-act</code>, and the downstream command is another <code>consult--multi</code>.  It is the same compositional shape; the surface it runs on is different.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-spot-mode" class="outline-2">
+<h2 id="spot-mode"><span class="section-number-2">10.</span> The Integration Point: spot-mode&#xa0;&#xa0;&#xa0;<span class="tag"><span class="modularity">modularity</span>&#xa0;<span class="hooks">hooks</span></span></h2>
+<div class="outline-text-2" id="text-spot-mode">
+<p>
+Both registries (<code>Marginalia</code>'s annotator alist and <code>Embark</code>'s keymap alist) plus the two background timers (mode-line updates and access-token refresh) get installed and uninstalled in one place:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp">;;;###autoload
+(define-minor-mode spot-mode
+  "Global minor mode for the spot Spotify client.
+Registers embark keymaps, marginalia annotators, starts the
+mode-line update timer, and starts a periodic access-token
+refresh timer when enabled.  Cleanly removes all integrations
+when disabled."
+  :global t
+  :group 'spot
+  (if spot-mode
+      (progn
+        (spot--setup-embark)
+        (spot--setup-marginalia)
+        (spot--start-update-timer)
+        (spot--start-refresh-timer))
+    (spot--teardown-embark)
+    (spot--teardown-marginalia)
+    (spot--stop-update-timer)
+    (spot--stop-refresh-timer)))
+</pre>
+</div>
+
+<p>
+This is the entire integration layer.  Toggle the mode, <code>spot</code>'s categories appear in <code>Marginalia</code> and <code>Embark</code> and the two timers begin ticking.  Toggle it off, they all disappear.  No global state mutation escapes the teardown path.
+</p>
+
+<p>
+And by the way, a user who never installs <code>Marginalia</code> or <code>Embark</code> still gets a working <code>spot</code>; the setup functions no-op gracefully (all they do is <code>add-to-list</code> against someone else's variable), that user just doesn't get annotations or actions.  The "stack what you want, subset what you don't need" <a href="https://www.chiply.dev/post-vompeccc#subset-property">property of VOMPECCC</a> propagates through to <code>spot</code> as a consumer: the package is graceful under any subset of VOMPECCC.
+</p>
+</div>
+</div>
+<div id="outline-container-counterfactual" class="outline-2">
+<h2 id="counterfactual"><span class="section-number-2">11.</span> The Counterfactual: What spot Would Look Like Without VOMPECCC</h2>
+<div class="outline-text-2" id="text-counterfactual">
+<p>
+To see what <code>spot</code> isn't building, look at the negative space.
+</p>
+
+<p>
+A pre-VOMPECCC Spotify client (see <a href="https://github.com/danielfm/smudge">smudge</a> for an example that predates the modern completion ecosystem) has to build the UI itself: a <code>tabulated-list-mode</code> buffer with its own keymap, its own rendering code, its own pagination, its own selection logic.  That approach works and can work well.  But the cost is structural: a bespoke UI is a parallel universe of interaction that does not benefit from any completion infrastructure the user has already invested in.  You have to learn its bindings, and frustratingly, these don't carry over to any other Emacs tool.
+</p>
+
+<p>
+The architecture was entirely reasonable when there was nothing else to build on.  The point here is purely structural: once the substrate exists, reinventing the UI on top of it is a strictly larger codebase that delivers a strictly less interoperable experience.  <code>spot</code> is about 1,100 lines of Lisp, and its interface, as we've shown, is closer to 420 lines of Lisp.  A pre-substrate equivalent is many times that, and much of the delta is code implementing things (display, filtering, selection, action menus) that <code>Consult</code>, <code>Marginalia</code>, and <code>Embark</code> implement once, centrally, for every completion-driven command in the user's Emacs.
+</p>
+
+<p>
+This is the gap the <a href="https://www.chiply.dev/post-icr-primer#why-icr-matters-more-in-emacs-than-anywhere-else">first post</a> was pointing at when it distinguished <i>using</i> completion from <i>building on</i> completion.  A package that uses completion is a consumer of <code>completing-read</code>.  A package that builds on completion assumes the existence of a richer substrate (async sources, categorized candidates, annotator hooks, action keymaps) and contributes into that substrate rather than rebuilding around it.
+</p>
+</div>
+</div>
+<div id="outline-container-substrate-takeaway" class="outline-2">
+<h2 id="substrate-takeaway"><span class="section-number-2">12.</span> What This Says About the Substrate&#xa0;&#xa0;&#xa0;<span class="tag"><span class="substrate">substrate</span>&#xa0;<span class="platform">platform</span></span></h2>
+<div class="outline-text-2" id="text-substrate-takeaway">
+<p>
+Three things follow.
+</p>
+
+<p>
+<b>First, the cost of building an ICR-driven app collapses once the substrate exists.</b>  <code>spot</code> is about 1,100 lines including OAuth, token refresh, HTTP, caching, the mode-line, and the integration glue.  The three VOMPECCC files (<code>spot-consult.el</code>, <code>spot-marginalia.el</code>, <code>spot-embark.el</code>) are together under 500 lines, much of it boilerplate per content type.  A feature-competitive pre-VOMPECCC Spotify client would easily have been several thousand lines larger.
+</p>
+
+<p>
+<b>Second, composition is the feature, not the packages.</b>  The <code>list-album-tracks</code> action is the most important ten lines in the repository, not because of what it does (a Spotify query), but because of what it demonstrates: an <code>Embark</code> action on a <code>Consult</code> candidate launching a new <code>Consult</code> session in the same substrate.  Every ICR-driven package in your Emacs configuration that shares this substrate composes with every other one.  <code>embark-export</code> on a <code>spot</code> result set could, in principle, produce a native mode for Spotify results, the same way it produces Dired from file candidates or wgrep from ripgrep hits.  The composability is a property of the substrate, not of any individual package.
+</p>
+
+<p>
+<b>Third, the category property is doing an enormous amount of load-bearing work.</b>  Three different packages, each knowing nothing about the others, all agree on the right behavior for every candidate because they are keying off the same standardized property <code>'category</code>.  The "text" in the protocol is <code>(candidate . (category . metadata))</code>, and every tool that speaks the protocol interoperates for free.
+</p>
+</div>
+</div>
+<div id="outline-container-generalization" class="outline-2">
+<h2 id="generalization"><span class="section-number-2">13.</span> Generalizing the Pattern Beyond Spotify&#xa0;&#xa0;&#xa0;<span class="tag"><span class="generalization">generalization</span>&#xa0;<span class="pattern">pattern</span></span></h2>
+<div class="outline-text-2" id="text-generalization">
+<p>
+<code>spot</code> is specifically a Spotify client, but nothing about the recipe it follows is Spotify-specific.  Strip the domain out and what remains is a six-step shape that applies to an enormous fraction of the services and data sources you interact with daily:
+</p>
+
+<ol class="org-ol">
+<li>An API or backend that returns <i>typed items</i>: each item has a <code>type</code> discriminator and a bag of metadata.</li>
+<li>A candidate-constructor (the <code>spot--propertize-items</code> analogue) that turns those items into completion candidates with a <code>category</code> text property and a <code>multi-data</code> payload.</li>
+<li>A <code>Consult</code> source per type, async, with a narrow key, all unified under a <code>consult--multi</code> entry point.</li>
+<li>A <code>Marginalia</code> annotator per type, keyed on <code>category</code>, reading the <code>multi-data</code> payload for its domain metadata.</li>
+<li>An <code>Embark</code> keymap per type, keyed on <code>category</code>, binding single-letter actions that operate on the <code>multi-data</code> payload.</li>
+<li>A minor mode that installs and uninstalls the three registries together.  This one can even be optional, but I recommend doing it.</li>
+</ol>
+
+<p>
+Any domain that fits that shape can be built the same way.  The <a href="https://www.chiply.dev/post-icr-primer#a-thought-exercise--how-much-of-computing-fits-inside-icr-">thought exercise from the first post</a> (<i>which of your daily tools reduces to "pick a thing, act on it" over a typed corpus?</i>) has a lot of concrete answers: issue trackers, cloud consoles, email, chat, package managers, news feeds, knowledge bases, code hosting.  Two worked examples are enough to sketch the altitude:
+</p>
+
+<ul class="org-ul">
+<li><b>Issue trackers.</b>  Types are issue / epic / comment / user, metadata is status / assignee / priority / labels, actions are transition / assign / comment / close.</li>
+<li><b>Code hosting.</b>  <code>consult-gh</code> already does the GitHub version.  Types are repo / PR / issue / branch / release / user, metadata is state / author / date / counts, actions are clone / checkout / review / merge / close.</li>
+</ul>
+
+<p>
+Several domains already ship as working packages: <code>consult-gh</code>, <code>consult-notes</code>, <code>consult-omni</code>, <code>consult-tramp</code>, <code>consult-dir</code>, and many others.  None of these packages ships a UI; they all (roughly) follow the same six-step recipe <code>spot</code> follows, and each one composes with every other one automatically.
+</p>
+
+<p>
+The more interesting exercise is the shape of domains that <i>don't</i> cleanly fit.  The pattern starts to strain when items aren't naturally enumerable, or when the right interaction is a canvas rather than a list (a map, a timeline, a dependency graph).  Those cases need something more than ICR.  What I find remarkable is how often even <i>those</i> interfaces still have an ICR-shaped core (pick a location on the map, pick a node on the graph, pick a frame on the timeline), which could be delegated to the substrate while the custom-UI parts focus on what genuinely needs rendering.
+</p>
+
+<p>
+The concrete-enough test I apply to any new Emacs workflow I'm considering building: <i>can I express it as a <code>Consult</code> source, a <code>Marginalia</code> annotator, and an <code>Embark</code> keymap?</i>  If yes, the package will be mostly a client of the VOMPECCC API.  If no, the package needs custom UI, and I should be deliberate about which parts genuinely do and which parts could still be delegated.  <code>spot</code> is the case where the answer is a clean "yes across the board", but I've found that more often than not, the answer is yes for the first draft.
+</p>
+</div>
+</div>
+<div id="outline-container-conclusion" class="outline-2">
+<h2 id="conclusion"><span class="section-number-2">14.</span> Conclusion</h2>
+<div class="outline-text-2" id="text-conclusion">
+<p>
+This post took a working application and showed what the argument looks like when you cash it in.
+</p>
+
+<p>
+If there is one thing I want a reader to take away from the series, it is the reframe.  Completion is not a convenience feature you turn on and forget about.  It is the <i>primitive</i> on which a surprising fraction of your Emacs interaction either already runs or could run, if you let it.  Packages that treat it that way end up smaller, more interoperable, and more amenable to composition than packages that treat it as one feature among many.  <code>spot</code> is one example.
+</p>
+
+<p>
+The broader claim, which I will leave you with, is that "packages that do one thing" is the lazy reading of the Unix philosophy.  The sharper reading is "packages that <i>contribute into</i> a shared substrate."  Unix pipes were never interesting because each command was small; they were interesting because every command produced and consumed plain text.  VOMPECCC is interesting for the same reason, with candidates-with-properties instead of plain text.  <code>spot</code> was easy to write because the substrate is good.  Many things in your Emacs configuration could be rewritten today as "ICR applications on the substrate" and would be smaller, cleaner, and more composable as a result.
+</p>
+
+<p>
+When you next find yourself thinking <i>"I wish there were a better way to browse X"</i>, ask whether it could just be a <code>Consult</code> source, a <code>Marginalia</code> annotator, and an <code>Embark</code> keymap.  Surprisingly often, that is the entire package, and all you have to do is feed it data.
+</p>
+</div>
+</div>
+<div id="outline-container-tldr" class="outline-2">
+<h2 id="tldr"><span class="section-number-2">15.</span> TLDR</h2>
+<div class="outline-text-2" id="text-tldr">
+<p>
+<a href="https://github.com/chiply/spot"><code>spot</code></a> is a Spotify client for Emacs that implements <a href="https://www.chiply.dev/#demonstration">no custom UI</a>.  About <a href="https://www.chiply.dev/#anatomy">493 of its ~1,100 lines are the "shim"</a> that feeds candidates into <code>Consult</code>, <code>Marginalia</code>, and <code>Embark</code> via a single text-property pattern (<a href="https://www.chiply.dev/#candidates-as-currency"><code>category</code> plus <code>multi-data</code></a>); the remaining ~635 are plumbing any Spotify client would need regardless of UI.  The <a href="https://www.chiply.dev/#generalization">six-step recipe</a> (typed items → propertize → <code>Consult</code> source per type → <code>Marginalia</code> annotator per type → <code>Embark</code> keymap per type → minor mode) generalizes to issue trackers, cloud consoles, email, chat, knowledge bases, and more, many of which already ship as working packages (<code>consult-gh</code>, <code>consult-notes</code>, <code>consult-omni</code>).  The claim the series has been building toward: <i>when the substrate is good, ICR applications collapse to their domain logic, and "packages that contribute into a shared substrate" is the sharper reading of the Unix philosophy</i>.
+</p>
+</div>
+</div>
+<div id="footnotes">
+<h2 class="footnotes">Footnotes: </h2>
+<div id="text-footnotes">
+
+<div class="footdef"><sup><a id="fn.loc" class="footnum" href="https://www.chiply.dev/#fnr.loc" role="doc-backlink">1</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+As of the version being discussed, the eleven <code>.el</code> files in the repository total about 1,128 non-blank, non-comment lines.  Not a large package by any measure.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.vertico" class="footnum" href="https://www.chiply.dev/#fnr.vertico" role="doc-backlink">2</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+<a href="https://www.chiply.dev/post-vompeccc#vertico">Vertico</a> is the vertical minibuffer UI you see in the video.  It is <i>not</i> part of the <code>spot</code> package; it is a piece of my personal Emacs configuration, one of the VOMPECCC packages the user slots in underneath a consumer like <code>spot</code>.  A different user could run <code>spot</code> with <code>fido-vertical-mode</code>, Helm, Ivy, or plain default <code>completing-read</code>; the candidates and their annotations would be unchanged, only the rendering would differ.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.orderless" class="footnum" href="https://www.chiply.dev/#fnr.orderless" role="doc-backlink">3</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+<a href="https://www.chiply.dev/post-vompeccc#orderless">Orderless</a> is the completion style that powers the <code>~</code> (fuzzy) and <code>@</code> (annotation) dispatchers in the video.  Like Vertico, it is configured in my personal Emacs setup, not shipped with spot.  One detail worth calling out: Orderless's default annotation dispatcher is <code>&amp;</code>, not <code>@</code>.  I remap it to <code>@</code> in my own config, so the <code>@donuts</code> you see in the video is specific to my setup; out of the box you would type <code>&amp;donuts</code> to get the same behavior.  The dispatcher characters are fully user-configurable, and users on an entirely different completion style (<code>flex</code>, <code>substring</code>, <code>basic</code>) will see different filtering behavior.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.consult-extension" class="footnum" href="https://www.chiply.dev/#fnr.consult-extension" role="doc-backlink">4</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+The double-dash convention in Elisp marks a symbol as internal to its package.  <code>consult--dynamic-collection</code> is formally one of those.  In practice it is the extension point third-party async <code>Consult</code> sources have all settled on, and Daniel Mendler has been careful about signalling breaking changes in the <code>Consult</code> changelog when its shape does shift.  <code>spot</code> pins <code>consult &gt;</code> 1.0= for this reason.
+</p></div></div>
+
+
+</div>
+</div>

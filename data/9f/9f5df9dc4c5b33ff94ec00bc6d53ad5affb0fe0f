@@ -1,0 +1,396 @@
+
+
+<div id="outline-container-about" class="outline-2">
+<h2 id="about"><span class="section-number-2">1.</span> About&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span>&#xa0;<span class="completion">completion</span>&#xa0;<span class="ux">ux</span></span></h2>
+<div class="outline-text-2" id="text-about">
+
+<div id="org6cb083d" class="figure">
+<p><img src="https://www.chiply.dev/images/icr-primer-banner.jpeg" alt="icr-primer-banner.jpeg" />
+</p>
+<p><span class="figure-number">Figure 1: </span>JPEG produced with <a href="https://openai.com/dall-e-3">DALL-E 3</a></p>
+</div>
+
+<blockquote class="pull-quote pull-right">
+<p>
+ICR is not a convenience feature.  It is a structural change in how the cost of an interaction scales with the size of the underlying data.
+</p>
+</blockquote>
+
+<p>
+The argument I want to make is sharper than it sounds.  Incremental completing read (ICR) is not a convenience feature.  It is a <i>structural</i> change in how the cost of an interaction scales with the size of the underlying data; it is one of the few interface patterns that genuinely respects how human memory works; and it can fortuitously change how you <i>organize</i> your data, not just how you <i>retrieve</i> it.  
+</p>
+
+<p>
+A brief thought exercise reveals how a surprisingly large fraction of all software &#x2014; email, calendars, file browsers, music players, issue trackers, package managers &#x2014; is, at its core, just two primitives: 1) <i>pick a thing</i>, 2) <i>act on it</i>.  That is the exact shape ICR was built for, and most of the visual chrome we drape around those primitives is decoration.
+</p>
+
+<p>
+This matters concretely because very few environments expose completion as a <i>programmable substrate</i><sup><a id="fnr.substrate" class="footref" href="https://www.chiply.dev/#fn.substrate" role="doc-backlink">1</a></sup> you can build ICR experiences with, rather than as a sealed UI you can only consume.  In everything else you use, the candidate sources, the matcher, the sorter, the annotator, and the available actions are largely fixed by the vendor or aren't even available.  On the other hand, in Emacs and the shell, every layer is independently replaceable.  Taking your completion stack seriously is among the highest-leverage things an Emacs user can do, on the same scale as customizing your shell, and for the same reasons.  Done right, ICR can dramatically reduce the cognitive overhead of using your computer to do almost <i>anything</i>.
+</p>
+
+<p>
+This post opens a short series on ICR.  The remaining two posts get concrete: a breakdown of the modular completion framework I use day to day, and a case study of an entire Spotify client that is <i>just</i> an ICR application.  The goal of this opening piece is to convince you that ICR is worth your rigor, and to give you the conceptual vocabulary to recognize how much of your own software experience already runs on it.
+</p>
+</div>
+</div>
+<div id="outline-container-what-is-incremental-completing-read-" class="outline-2">
+<h2 id="what-is-incremental-completing-read-"><span class="section-number-2">2.</span> What is Incremental Completing Read?&#xa0;&#xa0;&#xa0;<span class="tag"><span class="ICR">ICR</span>&#xa0;<span class="HCI">HCI</span></span></h2>
+<div class="outline-text-2" id="text-what-is-incremental-completing-read-">
+<p>
+"Incremental Completing Read" has three load-bearing words:
+</p>
+
+<p>
+<b>Read</b>, in the elisp sense: a function that prompts the user and returns a <i>value</i>.  The system asks a question, you answer, and then the answer is something other code can do something with.
+</p>
+
+<p>
+<b>Completing</b>: the system maintains a candidate set and shows you which candidates currently match your input.  You don't type the full answer.  You type enough to disambiguate, and the system fills in the rest.
+</p>
+
+<p>
+<b>Incremental</b>: the candidate set is recomputed on every keystroke<sup><a id="fnr.async" class="footref" href="https://www.chiply.dev/#fn.async" role="doc-backlink">2</a></sup>.  You don't submit a query and wait for results.  Filtering happens <i>between</i> characters, fast enough that the result list feels like an extension of what you're typing.
+</p>
+
+<p>
+Combine the three words and you get an interaction that is qualitatively different from either browsing or searching.  Browsing scales poorly to large sets &#x2014; you can scan a list of ten things, not a list of ten thousand.  Search-and-submit scales fine in the back end but introduces a feedback gap that breaks flow.  ICR fuses the two.
+</p>
+
+<p>
+A clarification before going further.  In Emacs, the standard-library function named <code>completing-read</code> is not, on its own, incremental.  It TAB-completes at the minibuffer and shows a <code>*Completions*</code> buffer on demand.  The incremental UX described above is layered on top by a separate generation of frontends like Icomplete, Ido, Ivy, Helm, and the modern Vertico.  Throughout this series, "ICR" refers to the <i>pattern</i> (the API plus an incremental frontend), not to any single function.  This separation matters because it makes the Emacs completion stack pluggable, and this separation is the subject of the next post in the series.
+</p>
+</div>
+</div>
+<div id="outline-container-the-ubiquity-of-icr" class="outline-2">
+<h2 id="the-ubiquity-of-icr"><span class="section-number-2">3.</span> The ubiquity of ICR&#xa0;&#xa0;&#xa0;<span class="tag"><span class="ux">ux</span></span></h2>
+<div class="outline-text-2" id="text-the-ubiquity-of-icr">
+<p>
+Think about all the places you already use ICR.  Here's a partial inventory:
+</p>
+
+<ul class="org-ul">
+<li>The browser URL bar narrows history and bookmarks as you type.</li>
+<li>Search engines suggest queries character by character.</li>
+<li>Spotify, Apple Music, and YouTube surface tracks, artists, and videos as you fill in the search box.</li>
+<li>Amazon's product search shows partial matches and category filters live.</li>
+<li>IDEs offer symbol completion, file navigation, and command palettes.  Think VS Code's <code>Cmd-Shift-P</code>, JetBrains' "Search Everywhere," GitHub's file finder, Sublime Text's "Goto Anything."</li>
+<li>Shell users reach for <code>fzf</code> to fuzzy-find files, branches, processes, and command history.</li>
+<li>Slack jumps to channels by typing fragments of the name.</li>
+<li>Even mobile keyboards suggest the next word as you tap<sup><a id="fnr.3" class="footref" href="https://www.chiply.dev/#fn.3" role="doc-backlink">3</a></sup>!</li>
+</ul>
+
+<p>
+These look like different tools, but when you think about it they are the same interface.  Each one accepts a stream of keystrokes, runs an incremental query against a sometimes enormous candidate set, and surfaces the best matches in real time, as you type.  Across all these apps, your interaction pattern is the same: you type fragments, watch a candidate list list narrow, and then pick from what survives the narrowing.
+</p>
+
+<blockquote class="pull-quote pull-right">
+<p>
+ICR has become the lingua franca of navigation.
+</p>
+</blockquote>
+
+<p>
+The pattern is so ubiquitous that its <i>absence</i> now feels strange to me.  File pickers that only show a tree, settings panels with no search box, and configuration UIs where you have to remember the menu hierarchy all force me to slow down and then manually browse through candidate sets to find what I'm looking for.  These feel like artifacts of an earlier era &#x2014; the era before incremental completing read became a common default for how humans navigate sets of named things.  Today, it feels like ICR has become the lingua franca of navigation.
+</p>
+</div>
+</div>
+<div id="outline-container-a-thought-exercise--how-much-of-computing-fits-inside-icr-" class="outline-2">
+<h2 id="a-thought-exercise--how-much-of-computing-fits-inside-icr-"><span class="section-number-2">4.</span> A thought exercise: how much of computing fits inside ICR?&#xa0;&#xa0;&#xa0;<span class="tag"><span class="composition">composition</span>&#xa0;<span class="shell">shell</span>&#xa0;<span class="HCI">HCI</span></span></h2>
+<div class="outline-text-2" id="text-a-thought-exercise--how-much-of-computing-fits-inside-icr-">
+<p>
+If you take anything away from this post, let it be what follows in this section.  This realization is what makes Emacs legible to its power users:
+</p>
+
+<p>
+We've seen where ICR shows up in the previous section, but where else can we use it?  Run an inventory of the interfaces you use daily, and for each one, ask: at its core, is this just <i>pick a thing from a set, then do something to it</i>?
+</p>
+
+<ul class="org-ul">
+<li>Email: pick a message; reply, archive, forward, delete.</li>
+<li>Calendar: pick an event; accept, reschedule, open.</li>
+<li>File browser: pick a file; open, rename, delete, move.</li>
+<li>Issue tracker: pick an issue; assign, comment, close.</li>
+<li>Music player: pick a track; play, queue, save.</li>
+<li>Package manager: pick a package; install, remove, inspect.</li>
+<li>Git client: pick a branch; checkout, merge, rebase, delete.</li>
+<li>Cloud console: pick a resource; start, stop, configure, destroy.</li>
+</ul>
+
+<p>
+The list grows uncomfortably long.  It turns out that a surprising fraction of all interactions with your sofware uses the same two primitives: a <i>source of candidates</i> and a <i>set of actions</i> you can perform on a set of selected candidate.  Most of the visual chrome we drape around these primitives is decoration.
+</p>
+
+<blockquote class="pull-quote pull-left">
+<p>
+It turns out that a surprising fraction of all interactions with your sofware uses the same two primitives: a <i>source of candidates</i> and a <i>set of actions</i> you can perform on a set of selected candidate.  Most of the visual chrome we drape around these primitives is decoration.
+</p>
+</blockquote>
+
+<p>
+Now that you've seen the light, your next move is to ask whether you can <i>chain</i> these.  Consider navigating files in a project: ICR to pick a project, which scopes the candidate set to its files; ICR to pick a file, which scopes the actions to its file type; ICR to pick an action, which produces a new candidate set, and so on&#x2026;.  <b>An interaction model built from selecting and acting can be composed into arbitrarily complex workflows</b>, the same way any other small set of orthogonal primitives can.
+</p>
+
+<p>
+Shell users already know this composition story well.  For most shell users, <code>fzf</code> drives ICR and produces selections.  Pipes feed those selections into commands.  Commands produce new selections which can be piped back into <code>fzf</code> for more ICR, and so on&#x2026;.  <code>git branch | fzf | xargs git checkout</code> is the pattern in miniature: a candidate source, a selector, an action, all chained.  <code>fd | fzf | xargs $EDITOR</code> is the same shape with a different source.  Build a few dozen of these one-liners and you have a personal interface to your filesystem, your version control history, your processes, your network, without anyone shipping you that interface.  That's powerful!
+</p>
+
+<p>
+The interesting, and frustrating, observation is how rare this is composability and feature-richness is where ICR interfaces exist.  Spotify will never let you redefine what "select a track" can do.  Gmail's search cannot pipe its selected results into your own actions.  Some environments come closer than others &#x2014; Neovim's Telescope, Raycast's extension API, VS Code's <code>QuickPick</code> &#x2014; but in each of them at least one of the layers (the matcher, the sorter, the annotator, the action set) is fixed by the vendor.  Few environments expose every layer, and only Emacs and the shell expose them <i>independently</i>, so that you can swap one without disturbing the others.
+</p>
+
+<p>
+This is the difference between <i>using</i> ICR and <i>building</i> ICR, and it is what makes Emacs and the shell uniquely powerful for anyone who works inside them all day.  Personally, this is the main reason why I live in Emacs and the shell.
+</p>
+</div>
+</div>
+<div id="outline-container-the-cognitive-cost-argument" class="outline-2">
+<h2 id="the-cognitive-cost-argument"><span class="section-number-2">5.</span> The cognitive cost argument&#xa0;&#xa0;&#xa0;<span class="tag"><span class="cognitiveStrain">cognitiveStrain</span></span></h2>
+<div class="outline-text-2" id="text-the-cognitive-cost-argument">
+<p>
+Software engineers have a precise vocabulary for talking about how algorithms scale: time complexity, space complexity, big-O notation.  The corresponding field for how <i>interfaces</i> scale is human-computer interaction (HCI), which has its own established vocabulary &#x2014; Hick-Hyman's Law, Fitts's Law, working-memory load, recognition vs. recall &#x2014; but engineers rarely reach for it.  The argument that follows borrows from both sides, because ICR is best understood through both angles: an algorithmic property (constant-time filtering against an arbitrary corpus) producing an HCI property (constant-cost selection regardless of corpus size).
+</p>
+
+<p>
+Consider the simple act of finding a file.  In a tree-based file browser, the cognitive effort grows with the size of the file system.  Five files in a folder is trivial, but five hundred files spread across a hierarchy is much more cognitively taxing.  You have to remember where the file lives, click through directories, scan lists, scroll, and move your cursor to the selection.  Add another order of magnitude &#x2014; half a million files in a project &#x2014; and the file browser has effectively ceased to function as a tool for finding things.  Cognitively, this approach scales worse than linearly.
+</p>
+
+<p>
+Now do the same task with ICR.  You hit your file-finder binding, type a fragment of the name you remember, watch the list narrow to a handful of plausible matches, and pick one.  The experience is the same whether your project contains fifty files or fifty thousand.  The interface does not get harder to use as the candidate set grows.
+</p>
+
+<blockquote class="pull-quote pull-left">
+<p>
+ICR breaks the linkage between the size of the world and the difficulty of finding something in it.
+</p>
+</blockquote>
+
+<p>
+It is tempting to call this O(1) cognitive complexity, by analogy to algorithmic complexity<sup><a id="fnr.bigo" class="footref" href="https://www.chiply.dev/#fn.bigo" role="doc-backlink">4</a></sup>.  The point is straightforward: the cost of finding something via ICR is independent of the size of the candidate set, and that independence is what the big-O analogy is reaching for.  ICR breaks the linkage between the size of the world and the difficulty of finding something in it.
+</p>
+
+<p>
+There is also a literature analogue worth naming.  Hick-Hyman's Law<sup><a id="fnr.hick" class="footref" href="https://www.chiply.dev/#fn.hick" role="doc-backlink">5</a></sup> models the time required for a forced choice as roughly proportional to log₂(n+1), where n is the number of equally likely alternatives.  A flat menu of ten thousand commands is a Hick-Hyman nightmare; the user pays a logarithmic-in-n decision cost on every selection.  ICR sidesteps the law by collapsing n <i>before</i> the choice step happens.  By the time the user is selecting from the visible candidate panel, n is already small, typically less than half a dozen in my experience, and the per-selection decision cost is bounded by <i>panel size</i> rather than <i>corpus size</i>.  We can calmly let the corpus grow without bound and we can trust that the time-to-pick stays roughly constant.
+</p>
+
+<p>
+This is why ICR is not just an ergonomic nicety.  It bends the curve.  Most interface improvements buy you a constant factor, like a faster animation, a clearer label, or a better-organized menu.  ICR changes the curve itself, and anything that changes the curve dominates the things that only change the constant, given enough data.
+</p>
+
+<p>
+The corollary is that ICR's value is <i>asymmetric across users</i>.  If your projects are tiny and your address book is short, you may never feel the difference.  However, if like me you are an Emacs user with a sprawling notes directory, two decades of email, half a dozen languages installed, and a thousand interactive commands, ICR is the difference between a usable system and an unusable one.  The bigger your world, the more you'll want to bend the curve.
+</p>
+
+<p>
+A really key thing for me personally is the alleviation of any anxiety about the aforementioned search spaces growing.  Regardless of the underlying magnitude of my emails, news articles, code repositories, music libraries, etc&#x2026;, the ease of finding what I'm looking for in any given workflow is roughly constant.
+</p>
+</div>
+</div>
+<div id="outline-container-recognition--recall--and-the-third-option" class="outline-2">
+<h2 id="recognition--recall--and-the-third-option"><span class="section-number-2">6.</span> Recognition, recall, and the third option&#xa0;&#xa0;&#xa0;<span class="tag"><span class="psychology">psychology</span></span></h2>
+<div class="outline-text-2" id="text-recognition--recall--and-the-third-option">
+<p>
+Human-computer interaction research has long distinguished <i>recognition</i> (picking the right item from a presented list) from <i>recall</i> (producing the right item from memory)<sup><a id="fnr.nielsen" class="footref" href="https://www.chiply.dev/#fn.nielsen" role="doc-backlink">6</a></sup>.  Recognition is famously easier, and this is why menus exist, why icon-based interfaces won, why "tip of my tongue" is a complaint about recall failure rather than recognition failure.
+</p>
+
+<p>
+ICR sits in a strange and useful place between easy recognotion and hard recall.  You don't have to recall the full item, but instead you only have to recall a <i>fragment</i> of it.  And you don't have to recognize it from a large fixed presented list because the list narrows (often to a single candidate) in response to whatever fragment you produced.  The interface meets you halfway.
+</p>
+
+<p>
+This matters because the cognitive load of pure recall and the visual load of pure recognition both grow with set size.  Recalling one item out of ten thousand is harder than recalling one out of ten.  Recognizing one item in a list of ten thousand is harder than recognizing one in a list of ten.  The hybrid form ICR offers &#x2014; partial recall, then narrowing recognition &#x2014; degrades much more gracefully.  It is one of the few interaction primitives that gets its leverage from how human memory actually works rather than fighting it.
+</p>
+
+<p>
+Cognitive psychology has a name for this hybrid: <i>cued recall</i><sup><a id="fnr.cued" class="footref" href="https://www.chiply.dev/#fn.cued" role="doc-backlink">7</a></sup>.  The user-typed fragment is a retrieval cue: the system uses it to materialize a small candidate set and the remainder of the task is recognition over that set.  ICR is the UI instantiation of cued recall, with the screen serving as an externalized cue-to-candidate index.  This is a well establish cognitive primitive, but it is rare to see an interface deploy it as deliberately as a well-tuned completion stack does.
+</p>
+
+<blockquote class="pull-quote pull-left">
+<p>
+The hybrid form ICR offers &#x2014; partial recall, then narrowing recognition &#x2014; degrades much more gracefully.
+</p>
+</blockquote>
+
+<p>
+The best completion frameworks lean into this further.  They learn your patterns.  Recently selected items rise.  Frequently selected items rise.  The fragment you produce maps to the candidate you <i>usually</i> pick, not the candidate that happens to alphabetize first.  The interface adapts to you.  Over months, this turns into something close to muscle memory: you type a few characters and the right answer is already at the top, because that's where it has been for the last hundred selections.
+</p>
+</div>
+</div>
+<div id="outline-container-flat-over-nested--how-icr-reshapes-how-you-organize" class="outline-2">
+<h2 id="flat-over-nested--how-icr-reshapes-how-you-organize"><span class="section-number-2">7.</span> Flat over nested: how ICR reshapes how you organize&#xa0;&#xa0;&#xa0;<span class="tag"><span class="organization">organization</span>&#xa0;<span class="knowledgeManagement">knowledgeManagement</span></span></h2>
+<div class="outline-text-2" id="text-flat-over-nested--how-icr-reshapes-how-you-organize">
+<p>
+The downstream effect is not just on retrieval.  ICR changes the math on how you should structure your data in the first place.
+</p>
+
+<p>
+In a world without ICR, hierarchy is a pretty good coping strategy.  Tree-structured folders, deeply nested categories, "taxonomies" &#x2014; these exist because flat lists become unscannable past a certain size.  If finding things requires browsing, then organizing into a navigable tree is necessary work, but that work has real and compounding costs.  You have to invent the taxonomy up front, <i>before</i> you know what you'll eventually want to file.  Then you have to remember it later.  The biggest nightmare for me personally is that with hierachies and taxonomies, I have to live with the fact that many items legitimately belong in two categories at once, yet the file system or knowledge management system forces you to pick one.  I know people who are good at breaking out of this choice paralysis, but I know from experience that I am not one of them.  And you incur an <i>operational</i> cost on every save, because every new item is a small classification problem.
+</p>
+
+<blockquote class="pull-quote pull-right">
+<p>
+The argument for nesting was always "I cannot scan a flat list of ten thousand items."  ICR replies: "you do not need to scan it."
+</p>
+</blockquote>
+
+<p>
+With ICR, hierarchy becomes optional.  The argument for nesting was always "I cannot scan a flat list of ten thousand items."  ICR replies: "you do not need to scan it."  A flat directory plus tags plus links is sufficient, because ICR makes any individual item findable in a few keystrokes regardless of how many neighbors it has.
+</p>
+
+<p>
+It is worth being precise about what ICR replaces and what it doesn't.  Hierarchy does at least two distinct jobs.  One is <i>retrieval</i>: helping you find a thing.  The other is <i>explanation</i>: encoding kind-of and part-of relationships, conferring landmark structure on a space, making the shape of a domain legible at a glance.  Cognitive psychology has long identified the latter as load-bearing.  Eleanor Rosch's work on basic-level categories<sup><a id="fnr.rosch" class="footref" href="https://www.chiply.dev/#fn.rosch" role="doc-backlink">8</a></sup> showed that hierarchical taxonomies map onto how humans actually carve up the world, and Thomas Malone's classic study of how people organize their physical desks<sup><a id="fnr.malone" class="footref" href="https://www.chiply.dev/#fn.malone" role="doc-backlink">9</a></sup> found that "filing" (hierarchical, classified) and "piling" (flat, recency-ordered) coexist for good reasons: piles support fast access to active material and files support reasoning about the shape of what you have.  ICR substitutes cleanly for hierarchy's <i>retrieval</i> function.  It does not substitute for the explanatory function.  When the relationships between things are themselves the point &#x2014; a code architecture, a course curriculum, a legal taxonomy &#x2014; a tree is still doing real work that no completion stack will replace<sup><a id="fnr.10" class="footref" href="https://www.chiply.dev/#fn.10" role="doc-backlink">10</a></sup>.
+</p>
+
+<p>
+The sleight of hand to avoid is treating "ICR makes hierarchy optional" as "hierarchy is bad."  The honest, narrower claim is this: in domains where hierarchy was load-bearing <i>only</i> as a search affordance, ICR lets you drop it and reclaim its costs.
+</p>
+
+<p>
+This is the architectural premise of <a href="https://protesilaos.com/emacs/denote">denote</a>, Protesilaos Stavrou's Emacs note-taking package.  denote stores notes in a single mostly-flat directory, and although the package supports subdirectory "silos", Stavrou explicitly argues against using them as a primary organizing principle.  Notes relate to each other through filename-encoded tags and explicit hyperlinks.  The package leans entirely on completion to find things, and that works because finding things in a flat namespace via ICR is instantaneous.  The same idea shows up in tools like <a href="https://obsidian.md/">Obsidian</a> and in older personal-knowledge systems.  These systems abandon of hierarchy because they trust that search interfaces to scale to larger search spaces.
+</p>
+
+<p>
+Emacs itself works this way at a much larger scale.  One of my all-time favorite quirks is that <i>every</i> interactive command lives in a single flat namespace.  A mature configuration easily exposes ten thousand of them (a quick smash of <code>M-x</code> on my Emacs produces over 13,000 interactive commands).  Nothing about this is overwhelming to me though, because I never see the full list.  I just type <code>M-x</code> and a fragment of what I want, and the relevant commands surface.  A hierarchical menu system covering ten thousand commands would be unusable; a flat namespace plus <code>M-x</code> is unremarkable.
+</p>
+
+<p>
+In Emacs you can get this flat-list style ICR even where there are rigid hierarchies.  This is critical when physical hierarchies or taxonomies are necessary (like in code repositories), but the user still wants to navigate the content without engaging with the hierarchy or taxonomy.  For example, when I'm trying to find a file via ICR, I find myself reaching for something like <code>project-find-file</code> (show me <i>all</i> files in a project in a flat list) over something like <code>find-file</code> (let me traverse the directories one level at a time until I find my leaf).
+</p>
+
+<p>
+As we've already seen, the ICR pattern generalizes really well.  <i>Any structure you build to make scanning easier is a structure ICR makes redundant.</i> Even where these structures need to exist, ICR can still help you get around the rigidity and opacity of that structure.  Once you trust your completion stack, you can shed the hierarchies you built and maintain, and you can triumphantly reclaim the cognitive and operational overhead that those hierarchies were costing you.
+</p>
+</div>
+</div>
+<div id="outline-container-why-icr-matters-more-in-emacs-than-anywhere-else" class="outline-2">
+<h2 id="why-icr-matters-more-in-emacs-than-anywhere-else"><span class="section-number-2">8.</span> Why ICR matters more in Emacs than anywhere else&#xa0;&#xa0;&#xa0;<span class="tag"><span class="emacs">emacs</span></span></h2>
+<div class="outline-text-2" id="text-why-icr-matters-more-in-emacs-than-anywhere-else">
+<p>
+The thought exercise above hands us the answer to a question this post has been circling: of the environments where ICR is genuinely programmable, why focus a series on Emacs rather than on the shell?
+</p>
+
+<p>
+The shell case is well-trodden territory; Unix users have been chaining <code>fzf</code> and pipes for years, the design space is mostly explored, and shell users are typically introduced to the notion of ICR the second they start learning how to configure their prompt.  The Emacs case is younger, deeper, and less well documented &#x2014; and it is the focus of this series, so it is worth zooming in on the specific ways Emacs exposes completion as a substrate.  Emacs is also less popular, so there is an air of <a href="https://en.wikipedia.org/wiki/Proselytism">proselytism</a> to this post 😜.
+</p>
+
+<p>
+In Emacs, every layer of the ICR interaction is pluggable.  <code>completing-read</code> is a function in the standard library.  The display is pluggable.  The matching strategy is pluggable.  The sorting is pluggable.  The annotations are pluggable.  The actions you can take on a selected candidate?  Pluggable!  This is all discussed in my subsequent post on the <a href="https://www.chiply.dev/post-vompeccc">VOMPECCC</a> composite framework.
+</p>
+
+<p>
+In Emacs, <i>every layer of the interaction is a place where you can substitute behavior</i>, and every layer has a small ecosystem of competing implementations to choose from.
+</p>
+
+<blockquote class="pull-quote pull-right">
+<p>
+Most editors give you a completion UI.  Emacs gives you a completion <i>substrate</i>.  The difference is what you can build on top.
+</p>
+</blockquote>
+
+<p>
+This is what separates Emacs from the editors that come closest.  Most give you a completion UI; Emacs gives you a completion <i>substrate</i>.  From an HCI standpoint, what is unusual about Emacs is not the completion interaction itself &#x2014; the visible behavior is broadly similar to Telescope, <code>QuickPick</code>, or Raycast &#x2014; but that the layers HCI usually treats as monolithic (matcher, sorter, annotator, action set, display surface) are exposed as independent surfaces.  Those other tools let you produce candidates and bind actions, but the matcher, the sorter, the annotator, and the display they hand you are largely fixed.  Recently, the Emacs community has done a lot of work towards making all of these pieces independently swappable, and the resulting compositional space is qualitatively bigger.  This is the reason the Emacs completion ecosystem is one of the most interesting parts of the software.  Every well-designed Emacs package eventually becomes, in part, a <code>completing-read</code> application: a thoughtful choice of candidate source, plus annotations, plus actions, plus a UI that is already familiar because it is the same UI you use for everything else.  The cost of adding a new "thing the user can pick from a list" is close to zero, and the resulting interaction inherits all of the user's existing muscle memory.
+</p>
+
+<p>
+Don't treat completion as <i>a built-in convenience you don't have to think about</i>.  Emacs ships with a working <code>completing-read</code> out of the box, and many users never look further.  This is a tragic error on the same scale as never customizing your shell.  A serious Emacs user should treat the completion stack the way a serious shell user treats prompt and history setup: as a thing worth investing in, arguably the driving HCI paradigm in the Emacs paltform.  Every other piece of the system gets better when this one is good:
+</p>
+
+<p>
+ICR is a simple concept, but it has really profound effects on I use Emacs.  Better completion makes file finding faster.  Faster file-finding changes how I organize my data.  Better symbol completion changes how aggressively I refactor.  Better command completion changes which commands I remember exist<sup><a id="fnr.11" class="footref" href="https://www.chiply.dev/#fn.11" role="doc-backlink">11</a></sup>.  Better candidate annotations change which choices I can make confidently.  In addition to saving me cognition, keystrokes, and time, ICR raises the upper bound on how much of Emacs I can fluently use.
+</p>
+</div>
+</div>
+<div id="outline-container-where-this-series-goes" class="outline-2">
+<h2 id="where-this-series-goes"><span class="section-number-2">9.</span> Where this series goes</h2>
+<div class="outline-text-2" id="text-where-this-series-goes">
+<p>
+This was all very woo-woo and hand wavy, but the next two posts get concrete.
+</p>
+
+<p>
+The middle post is on <a href="https://www.chiply.dev/post-vompeccc">VOMPECCC</a>, a name for a loose constellation of eight Emacs packages &#x2014; Vertico, Orderless, Marginalia, Prescient, Embark, Consult, Corfu, and Cape &#x2014; that together compose a complete, modular completion framework along Unix-philosophy lines.  Each package does one thing, and, boy, does it do it well.  Most importantly, Each communicates through Emacs's standard completion APIs, making it possible for any subset of these packages to work with or without the others.  That post is a technical breakdown for developers who want to either adopt the whole stack or pick the pieces that solve their specific problems.
+</p>
+
+<p>
+The final post is on <a href="https://www.chiply.dev/post-spot">spot</a>, a Spotify client built as a pure ICR application: search Spotify's catalog through <code>consult</code>, view catalogue metadata inline with with <code>marginalia</code>, and act on them with <code>embark</code>.  It builds nothing of its own at the UI layer because it doesn't need to.  Every UI primitive it requires is already there, courtesy of the framework the previous post describes.  spot is a useful case study in what becomes possible when you stop treating completion as a default and start treating it as a programmable substrate.
+</p>
+
+<p>
+Three posts, one argument: <i>incremental completing read is one of the highest-leverage interaction patterns in computing</i>, <i>Emacs gives you uniquely deep control over it</i>, and <i>that control is worth using</i>.  The rest of the series is about the practical 'how'.
+</p>
+</div>
+</div>
+<div id="outline-container-tldr" class="outline-2">
+<h2 id="tldr"><span class="section-number-2">10.</span> tldr</h2>
+<div class="outline-text-2" id="text-tldr">
+<p>
+This post argues that Incremental Completing Read (ICR) &#x2014; the pattern where a candidate list narrows in real time as you type &#x2014; is not a convenience feature but a <a href="https://www.chiply.dev/#the-cognitive-cost-argument">structural change in how interface cost scales with data size</a>. ICR is composed of three ideas: <i>read</i> (prompt the user and return a value), <i>completing</i> (maintain and display a candidate set), and <i>incremental</i> (recompute matches on every keystroke). Together they produce <a href="https://www.chiply.dev/#what-is-incremental-completing-read-">an interaction qualitatively different from both browsing and searching</a>.
+</p>
+
+<p>
+The pattern is already <a href="https://www.chiply.dev/#the-ubiquity-of-icr">ubiquitous across software you use daily</a> &#x2014; browser URL bars, search engines, music players, IDE command palettes, and shell tools like <code>fzf</code> all implement it. A surprising fraction of all computing boils down to <a href="https://www.chiply.dev/#a-thought-exercise--how-much-of-computing-fits-inside-icr-">two primitives: pick a thing from a set, then act on it</a>, and these primitives compose into arbitrarily complex workflows through chaining, the way shell pipes do.
+</p>
+
+<p>
+From a cognitive-science perspective, ICR <a href="https://www.chiply.dev/#the-cognitive-cost-argument">breaks the linkage between corpus size and the difficulty of finding something in it</a>. While tree-based browsing degrades with scale and Hick-Hyman's Law penalizes large choice sets, ICR collapses the visible candidate count <i>before</i> the choice step, keeping per-selection cost roughly constant regardless of how large the underlying data grows. ICR also occupies <a href="https://www.chiply.dev/#recognition--recall--and-the-third-option">a unique position between recognition and recall</a> &#x2014; you supply a partial cue, the system materializes a small candidate set, and the rest is easy recognition. Cognitive psychology calls this <i>cued recall</i>, and well-tuned completion stacks lean into it further by learning your selection history.
+</p>
+
+<p>
+Beyond retrieval, ICR <a href="https://www.chiply.dev/#flat-over-nested--how-icr-reshapes-how-you-organize">reshapes how you organize data in the first place</a>. Hierarchy was always a coping strategy for unscannable flat lists; ICR makes flat lists scannable, so hierarchies built purely as search affordances become redundant. This is the design premise behind tools like denote and Emacs's own flat <code>M-x</code> command namespace.
+</p>
+
+<p>
+Finally, the post explains <a href="https://www.chiply.dev/#why-icr-matters-more-in-emacs-than-anywhere-else">why Emacs is the focus of this series</a>: unlike every other environment, Emacs exposes the matcher, sorter, annotator, display, and action set as independently replaceable layers, making completion a programmable <i>substrate</i> rather than a sealed UI. <a href="https://www.chiply.dev/#where-this-series-goes">The next two posts</a> get concrete &#x2014; one on the modular VOMPECCC completion framework, and one on a Spotify client built as a pure ICR application.
+</p>
+</div>
+</div>
+<div id="footnotes">
+<h2 class="footnotes">Footnotes: </h2>
+<div id="text-footnotes">
+
+<div class="footdef"><sup><a id="fn.substrate" class="footnum" href="https://www.chiply.dev/#fnr.substrate" role="doc-backlink">1</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+I use "substrate" in the sense borrowed from biology and platform engineering: a foundational layer that other things are built on, acted upon, or composed out of.  In biology, an enzyme acts on a substrate; in hardware, transistors are fabricated on a silicon substrate; in platform engineering, applications run on a compute substrate like Kubernetes.  In all three, the substrate is primitive, malleable, and compositional &#x2014; the raw material <i>from which</i> or <i>on which</i> higher-level things are built.  Applied here: Emacs hands you completion as raw pluggable parts (matcher, sorter, annotator, action, display) rather than as a finished dish.  The implicit contrast is completion-as-UI: a product you consume, where the vendor has already picked every layer for you.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.async" class="footnum" href="https://www.chiply.dev/#fnr.async" role="doc-backlink">2</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+The obvious objection: what if the candidate set is too enormous to materialize up front?  Think a grep over a large codebase, or a query against a remote API.  Emacs handles this through async completion sources &#x2014; <code>consult-ripgrep</code> is the canonical example.  Each keystroke debounces and spawns a ripgrep process whose streaming output becomes the incremental candidate set; the user sees narrowing results without ever holding the full corpus in memory.  The pattern generalizes: any candidate source that can be expressed as a streaming query (ripgrep, <code>git log</code>, a database cursor, a REST endpoint) slots into the same ICR interaction.  Corpus size stops being a constraint on the interface.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.3" class="footnum" href="https://www.chiply.dev/#fnr.3" role="doc-backlink">3</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+This actually doesn't even require an initial search string.  I have a bad joke about the iMessage word-prediction being the original ChatGPT &#x2014; if you could use a chuckle, I highly suggest opening up iMessage and spamming the next predicted word and observing the sheer nonsense that comes out.  
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.bigo" class="footnum" href="https://www.chiply.dev/#fnr.bigo" role="doc-backlink">4</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Strictly speaking, big-O describes the runtime of an algorithm, not the perceived effort of a human using a tool, and the user-facing cost of ICR is not literally constant &#x2014; recalling a fragment, scanning the survivors, and choosing among them all consume real cognitive resources.  The defensible claim, and the one big-O notation is reaching for, is <i>independence from the size of the candidate set</i>.  Whether you call that "asymptotically constant cognitive cost," "sublinear effort," or just "the same work regardless of scale," the underlying observation is the same.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.hick" class="footnum" href="https://www.chiply.dev/#fnr.hick" role="doc-backlink">5</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+William E. Hick, "On the rate of gain of information," <i>Quarterly Journal of Experimental Psychology</i> 4(1), 1952, 11–26; and Ray Hyman, "Stimulus information as a determinant of reaction time," <i>Journal of Experimental Psychology</i> 45(3), 1953, 188–196.  The law: choice reaction time scales as roughly k·log₂(n+1) for n equally likely alternatives.  ICR's effect is to keep n (the size of the visible candidate panel) small and roughly constant even as the underlying corpus grows arbitrarily.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.nielsen" class="footnum" href="https://www.chiply.dev/#fnr.nielsen" role="doc-backlink">6</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Jakob Nielsen, <a href="https://www.nngroup.com/articles/ten-usability-heuristics/">"10 Usability Heuristics for User Interface Design"</a> (1994, periodically updated by the Nielsen Norman Group).  Heuristic #6 is "Recognition rather than recall": interfaces should minimize the user's memory load by making elements, actions, and options visible, rather than requiring users to retrieve them from memory.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.cued" class="footnum" href="https://www.chiply.dev/#fnr.cued" role="doc-backlink">7</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Endel Tulving and Zena Pearlstone, "Availability versus accessibility of information in memory for words," <i>Journal of Verbal Learning and Verbal Behavior</i> 5(4), 1966, 381–391.  The original demonstration that retrieval cues dramatically improve recall over uncued conditions, even when the underlying item is equally "available" in memory.  Tulving's framing of cued recall as a distinct mode &#x2014; intermediate between free recall and recognition &#x2014; is the one ICR most closely instantiates.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.rosch" class="footnum" href="https://www.chiply.dev/#fnr.rosch" role="doc-backlink">8</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Eleanor Rosch, Carolyn B. Mervis, Wayne D. Gray, David M. Johnson, and Penny Boyes-Braem, "Basic objects in natural categories," <i>Cognitive Psychology</i> 8(3), 1976, 382–439.  The basic-level finding: human categorization is not arbitrary across hierarchies but anchored at a particular middle level (chair, dog, car) that maximizes informativeness.  Hierarchies are not just retrieval scaffolds; they reflect how humans naturally carve up the world.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.malone" class="footnum" href="https://www.chiply.dev/#fnr.malone" role="doc-backlink">9</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Thomas W. Malone, "How do people organize their desks? Implications for the design of office information systems," <i>ACM Transactions on Office Information Systems</i> 1(1), 1983, 99–112.  The classic study identifying "files" (hierarchical, classified) and "piles" (flat, recency-ordered) as coexisting strategies, each well-suited to different parts of the same workflow.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.10" class="footnum" href="https://www.chiply.dev/#fnr.10" role="doc-backlink">10</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+The counterargument here would be that tags and hyperlinks would give you the same thing, but the point here is that often times a PHYSICAL hierarchy, like the organization of files in a directory, is needed and will be unavoidable.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.11" class="footnum" href="https://www.chiply.dev/#fnr.11" role="doc-backlink">11</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+I find it interesting that alleviating the burden of memory of a large search space actually improves my memory for the things that are actually important.
+</p></div></div>
+
+
+</div>
+</div>

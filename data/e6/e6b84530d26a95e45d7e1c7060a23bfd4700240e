@@ -1,0 +1,664 @@
+
+
+<div id="outline-container-tldr" class="outline-2">
+<h2 id="tldr"><span class="section-number-2">1.</span> TLDR</h2>
+<div class="outline-text-2" id="text-tldr">
+
+<div id="org046b0d5" class="figure">
+<p><img src="https://www.chiply.dev/images/hyperbole-implicit-buttons-banner.webp" alt="hyperbole-implicit-buttons-banner.webp" class="pull-image-right" width="350" />
+</p>
+</div>
+
+<p>
+Your Emacs is full of markup-free hyperlinks embedded in your text, but
+you're missing a way to utilize them.  Think about a file path in a
+README, a URL in an email, a <code>commit 55a1f0</code> in a git log, or a function
+call.  All of these have a logical referent (a location or action), and
+you likely have a good idea of what they should point to.  <a href="https://www.gnu.org/software/hyperbole/">GNU
+Hyperbole</a>'s <i>implicit buttons</i> are pattern recognizers that identify
+different hyperlink buttons in many Emacs contexts.  Hyperbole's Action
+Key (a single keybinding) then activates such buttons when it is
+pressed.  This post walks through the built-in recognizers, shows how to
+ask Emacs <i>"what will happen if I press the Action Key here?"</i> (<code>C-h
+A</code>), explains the cascade of Hyperbole's pattern recognizers that picks
+the winning action, and demonstrates how to craft your own button types
+with a one-liner (<code>defal</code>), a regular expression (<code>defil</code>), or the full
+power of Lisp (<code>defib</code>).
+</p>
+
+<p>
+<div class="youtube-container">
+<iframe src="https://www.youtube-nocookie.com/embed/o2KMvSCXwlU"
+        title="Implicit buttons companion screencast"
+        frameborder="0"
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+        referrerpolicy="strict-origin-when-cross-origin"
+        allowfullscreen>
+</iframe>
+</div>
+</p>
+</div>
+</div>
+<div id="outline-container-about" class="outline-2">
+<h2 id="about"><span class="section-number-2">2.</span> About&nbsp;&nbsp;&nbsp<span class="tag"><span class="emacs">emacs</span>&nbsp;<span class="hyperbole">hyperbole</span>&nbsp;<span class="implicitButtons">implicitButtons</span></span></h2>
+<div class="outline-text-2" id="text-about">
+<p>
+This is the second post in my series on Hyperbole.  The <a href="https://www.chiply.dev/post-hyperbole-hywiki">first post</a>
+introduced HyWiki, the zero-markup personal wiki, and showed that
+Hyperbole has almost no adoption burden.
+</p>
+
+<p>
+That post introduced <a href="https://www.chiply.dev/post-hyperbole-hywiki#implicit-buttons">implicit buttons</a> in passing, because a HyWikiWord
+<i>is</i> an implicit button.  In this post I want to pay closer attention to
+the concept, the capability, and the extension API, because the implicit
+button is the mechanism that turns your information into a navigable,
+actionable <i>hyperverse</i>.
+</p>
+</div>
+</div>
+<div id="outline-container-the-pitch" class="outline-2">
+<h2 id="the-pitch"><span class="section-number-2">3.</span> The Pitch&nbsp;&nbsp;&nbsp<span class="tag"><span class="hyperbole">hyperbole</span>&nbsp;<span class="implicitButtons">implicitButtons</span></span></h2>
+<div class="outline-text-2" id="text-the-pitch">
+<p>
+The text that Emacs displays and edits is already full of hyperlinks
+that need to be brought to life.  The mechanism to recognize and act on
+these hyperlinks is exactly what GNU Hyperbole provides.  Without
+Hyperbole, these hyperlinks are inert.  You probably have a good mental
+model of what these links might be and what they point to, but you lack
+a consistent, push-button reflex to act upon them.
+</p>
+
+<p>
+Hyperbole's Implicit Buttons ship with a very large number of
+recognizers for different types of hyperlinks that are already there in
+your text, and allow you to act on them in place, without adding any
+markup or reformatting the buffer.  This freedom from markup is what
+expands the reach of implicit buttons and makes them effective in
+read-only buffers as well.
+</p>
+
+<p>
+By design, Hyperbole is easy to adopt even if you're integrating
+thousands of files into a well-used file system.  With a few lines of
+Elisp to install and configure Hyperbole, virtually everything you can
+open with Emacs gets automatically hyperlinked; over 40 built-in
+implicit button types (and an unbounded number of custom ones) propagate
+transparently throughout your system.
+</p>
+
+<p>
+In other words, Hyperbole brings your text to life!
+</p>
+</div>
+</div>
+<div id="outline-container-recognizers-and-actions" class="outline-2">
+<h2 id="recognizers-and-actions"><span class="section-number-2">4.</span> Recognizers and Actions&nbsp;&nbsp;&nbsp<span class="tag"><span class="hyperbole">hyperbole</span>&nbsp;<span class="hypertext">hypertext</span></span></h2>
+<div class="outline-text-2" id="text-recognizers-and-actions">
+<p>
+An <i>explicit</i> hyperlink requires markup and time to establish its link
+to its referent.  For example, an <code>&lt;a href&gt;</code> or an <code>[[Org Link]]</code>
+requires something wrapped in <i>delimiters</i> so that some software knows
+it is actionable.  By contrast, an <i>implicit</i> button is recognized
+solely from the text provided by the author via natural patterns such as
+URLs, pathnames, key bindings, etc.  Implicit buttons are ordinary
+pieces of text that <i>already</i> carry their own meaning.  Hyperbole author
+Bob Weiner sums these up as "pattern recognizers across large text
+corpuses".
+</p>
+
+<p>
+(A quick note on terminology: Hyperbole also has its own <i>explicit
+buttons</i>, which I will cover in a future post, but this post is entirely
+about <i>implicit</i> buttons, which need no such creation step.)
+</p>
+
+<p>
+Each implicit button type (<i>ibtype</i>) pairs two things, a <i>recognizer</i>
+and an <i>action type</i> that are triggered with the press of the <b>Action Key</b>:
+</p>
+<ol class="org-ol">
+<li>A <b>recognizer</b> is a predicate that inspects the text around point and
+decides whether it matches the pattern.</li>
+<li>Upon recognition, an <b>action type</b> is combined with parameters,
+including any text matched by the recognizer, to form an <b>action</b>
+that is fired.</li>
+</ol>
+
+<p>
+John Wiegley, a longtime maintainer of GNU Emacs, frames the division this way<sup><a id="fnr.wiegley" class="footref" href="https://www.chiply.dev/#fn.wiegley" role="doc-backlink">1</a></sup>:
+</p>
+
+<blockquote>
+<p>
+Hyperbole lifts some of the cognitive burden from Emacs users by
+defining an extensible, large set of "recognizers" for various types of
+informational references, and "actions" for doing things with that
+information, such as visiting referenced documents, or web pages, or
+dictionary definitions.
+</p>
+
+<p>
+&mdash; John Wiegley
+</p>
+</blockquote>
+
+<p>
+I like to think about implicit buttons as a means of navigating the
+organic connective tissue that ties together everything my Emacs
+presides over.  A key point for me is that the connections across this
+arbitrarily large space of information are <i>already there</i>, as
+expressed, without markup.  That's what I mean by <i>organic</i>.  Hyperbole
+is a facility for navigating across the edges of this natural, implicit
+network.
+</p>
+
+<p>
+Put another way: my mail, my shell output, my code, my notes, and my org
+agenda all reference one another frequently.  Implicit buttons make
+these latent references <i>traversable</i>.
+</p>
+
+<p>
+There is a deeper point here that I want to emphasize.  Most hypertext
+systems make <i>you</i> author the relationships between your pieces of
+information: wrap text in delimiters, maintain both ends of a link,
+curate a database of connections.  Hyperbole inverts that.  Because
+recognition happens when you press the Action Key, not when you write
+the text, the relationships across your Emacs are an <i>emergent
+property</i> of writing things down the way you naturally would.  Rather
+than authoring some formal structural link, you merely have to mention
+something (a file name, a WikiWord, etc.) or let some other process
+mention it (a git commit hash, a Python stack trace, etc.), and the
+connection to its referent already exists.  Hyperbole <i>infers</i> the
+relationship rather than asking you to hardcode it.  To me, this is the
+most powerful outcome of the implicit button primitive.
+</p>
+</div>
+</div>
+<div id="outline-container-tour" class="outline-2">
+<h2 id="tour"><span class="section-number-2">5.</span> A Tour of the Built-ins&nbsp;&nbsp;&nbsp<span class="tag"><span class="hyperbole">hyperbole</span>&nbsp;<span class="implicitButtons">implicitButtons</span></span></h2>
+<div class="outline-text-2" id="text-tour">
+<p>
+Hyperbole ships with more than forty ibtypes.  Here are some of the most
+useful to me, all activated by the same Action Key (<code>M-RET</code> by default).
+</p>
+
+<p>
+NOTE: This table is scrollable!  Click on it to enable scrolling.
+</p>
+
+<table border="2" cellspacing="0" cellpadding="6" rules="groups" frame="hsides">
+
+
+<colgroup>
+<col  class="org-left" />
+
+<col  class="org-left" />
+</colgroup>
+<thead>
+<tr>
+<th scope="col" class="org-left">If point is on&hellip;</th>
+<th scope="col" class="org-left">the Action Key will&hellip;</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="org-left"><code>WikiWord</code></td>
+<td class="org-left">jump to (or create) its HyWiki page</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>~/.emacs.d/init.el</code></td>
+<td class="org-left">open the file</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>hbut.el:L2035:C10</code></td>
+<td class="org-left">open the file at line 2035, column 10</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>github@rswgnu</code> or <code>gh@rswgnu</code></td>
+<td class="org-left">browse the Hyperbole creator's GitHub profile</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>https://gnu.org</code></td>
+<td class="org-left">browse the URL</td>
+</tr>
+
+<tr>
+<td class="org-left"><a href="mailto:misterchiply@gmail.com">misterchiply@gmail.com</a></td>
+<td class="org-left">email me!</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>hibtypes.el</code></td>
+<td class="org-left">edit Elisp file in load-path</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>(hkey-either)</code></td>
+<td class="org-left">(in <code>emacs-lisp-mode</code>) jump to definition</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>rm(1)</code></td>
+<td class="org-left">display the <code>rm</code> man page</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>"(hyperbole)Implicit Button Types"</code></td>
+<td class="org-left">open that node or cross-ref of an Info manual</td>
+</tr>
+
+<tr>
+<td class="org-left">a Python traceback line</td>
+<td class="org-left">jump to the offending source line</td>
+</tr>
+
+<tr>
+<td class="org-left">an ERT (Emacs Regression Test) name</td>
+<td class="org-left">run the test</td>
+</tr>
+
+<tr>
+<td class="org-left">an Org link, in <i>any</i> mode</td>
+<td class="org-left">follow it as Org would</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>commit 55a1f0</code> in <code>git log</code> output</td>
+<td class="org-left">display that commit's diff</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>"FAST-DEMO#Implicit Buttons"</code></td>
+<td class="org-left">jump to that section of Hyperbole's fast demo</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>RFC-822</code></td>
+<td class="org-left">download and display the RFC</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>{C-x C-f}</code></td>
+<td class="org-left">execute the key series, as if typed</td>
+</tr>
+
+<tr>
+<td class="org-left"><code>&lt;fill-paragraph&gt;</code></td>
+<td class="org-left">run the Elisp expression (Action Button)</td>
+</tr>
+</tbody>
+</table>
+
+<p>
+There are also implicit buttons for grep and ripgrep matches, function
+calls, compiler error messages, debugger stack frames, patch hunks,
+ctags/etags identifiers, Markdown internal links, and many more.
+</p>
+
+<p>
+Notice how many of these live in <i>program output</i> rather than in
+documents.  In this way, a shell buffer full of build errors becomes a
+clickable index into your codebase, a git log becomes a browsable
+history, etc.  By recognizing the patterns that already exist in this
+output, Hyperbole brings this otherwise inert text to life and makes it
+interactive.
+</p>
+
+<p>
+To be fair, Emacs already ships with commands that traverse many of
+the references in this table: <code>org-open-at-point</code> for Org links,
+<code>find-file-at-point</code> for pathnames, <code>browse-url</code> for URLs,
+<code>xref-find-definitions</code> for identifiers, <code>man</code> for man pages.  What
+Hyperbole adds is not raw capability but <i>unification</i>.  Without it,
+you must recognize, in real time, what kind of thing sits under point
+and then recall the mode-specific keybinding that follows it.  With it,
+that classification burden moves out of your head and into Hyperbole's
+recognizers.  A single button-press reflex covers every kind of
+reference that ships with Hyperbole, and if there's a reference type
+that's missing, you can add one trivially with Hyperbole's extension
+system.  This eliminates a surprising amount of cognitive burden.  You
+no longer have to do the two-thought dance of recognizing the type of
+thing and remembering the key to press to act on it.  All you need to
+do is hit the Action Key.
+</p>
+
+<p>
+The <i>HyWikiWord</i>, the subject of the <a href="https://www.chiply.dev/post-hyperbole-hywiki">previous post</a>, is itself just an
+ibtype (<code>hywiki-word</code>) using the same implicit button machinery.  I want
+to emphasize this because it is precisely why HyWiki works <i>everywhere</i>
+with zero markup.  HyWiki inherits the reach of the implicit button
+system because it is built on that powerful primitive.
+</p>
+</div>
+</div>
+<div id="outline-container-action-key-help" class="outline-2">
+<h2 id="action-key-help"><span class="section-number-2">6.</span> What Will This Keypress Do?&nbsp;&nbsp;&nbsp<span class="tag"><span class="emacs">emacs</span>&nbsp;<span class="hyperbole">hyperbole</span></span></h2>
+<div class="outline-text-2" id="text-action-key-help">
+<p>
+Most hypertext and knowledge management systems either limit you to
+basic links or can't show you what action a hyperbutton will perform
+prior to activating it.  Hyperbole is different.  You can always see
+what an Action Key press will do in a particular context prior to
+pressing it.
+</p>
+
+<p>
+How do we know what an implicit button will do <i>before</i> we press it?
+Luckily for us, Hyperbole is designed in the same spirit as Emacs
+itself, and can answer this question with introspection.
+</p>
+
+<ul class="org-ul">
+<li><code>C-h A</code> for <code>hkey-help</code> (the Action Key with a universal prefix
+argument) displays exactly what the Action Key would do at point: the
+button's type, its parsed attributes, and documentation for the action
+about to run.</li>
+</ul>
+
+
+<div id="org6644705" class="figure">
+<p><img src="https://www.chiply.dev/images/ibut-fig2-help.webp" alt="ibut-fig2-help.webp" />
+</p>
+<p><span class="figure-number">Figure 1: </span><code>C-h A</code> on a pathname: the help buffer names the ibtype, shows the parsed label and attributes, and documents the action that <code>M-RET</code> would perform</p>
+</div>
+
+<p>
+It turns learning Hyperbole into a self-guided exercise.  Whenever I
+notice something that looks meaningful as an implicit button, I press
+<code>C-h A</code> on it, and the implicit button explains itself.  No manual
+required (though the <a href="https://www.gnu.org/software/hyperbole/man/hyperbole.html#Implicit-Buttons">manual</a> is excellent).  This feature is really
+important to me.  Emacs behaves this way as well (see my post on how
+<a href="https://www.chiply.dev/post-ask-emacs">Emacs teaches itself</a>).  This is not the only instance of helpful
+guidance in Hyperbole: much of its functionality is discoverable
+via context menus (run <code>M-x hyperbole</code> and you will see an intuitive
+menu that helps you discover your way through all of Hyperbole's
+features).
+</p>
+</div>
+</div>
+<div id="outline-container-cascade" class="outline-2">
+<h2 id="cascade"><span class="section-number-2">7.</span> The Cascade&nbsp;&nbsp;&nbsp<span class="tag"><span class="hyperbole">hyperbole</span>&nbsp;<span class="implicitButtons">implicitButtons</span></span></h2>
+<div class="outline-text-2" id="text-cascade">
+<p>
+To anticipate another common question: how does one keybinding handle
+forty-plus patterns?  After all, I tell people that Hyperbole does the
+'right thing' when you press an implicit button with the Action Key.
+How does it decide what that 'right thing' is?
+</p>
+
+<p>
+This is accomplished through an ordered cascade of contexts where the
+<b>first match wins</b>.
+</p>
+
+<p>
+When you press <code>M-RET</code>, Hyperbole first consults an ordered list of
+<i>contexts</i> (stored in <code>hkey-alist</code>).  A few special situations are
+checked before buttons, such as completion popups and minibuffer
+prompts, and the mode-specific handlers for Dired, Info, and friends are
+checked after them.  Then the second stage begins, where Hyperbole
+buttons and associated contexts are checked.  Each ibtype's recognizer
+predicate is run against the text at point, one by one down a
+priority-ordered list (reverse order of definition), until one matches.
+The matching type marks the button's label and runs its action.
+</p>
+
+
+<div id="org9e8ec8c" class="figure">
+<p><img src="https://www.chiply.dev/images/hkey-alist.webp" alt="hkey-alist.webp" />
+</p>
+<p><span class="figure-number">Figure 2: </span>The help buffer for <code>hkey-alist</code>, the variable that determines the implicit button type and action</p>
+</div>
+
+<p>
+Priority order is what resolves ambiguity and keeps overlapping patterns
+sane.  The rule is that <b>later definitions are checked first</b>.
+<code>hbut.el:L2035:C10</code> is both a valid pathname and a valid
+pathname-with-position, but the more specific <code>pathname-line-and-column</code>
+type is defined after plain <code>pathname</code>, so it takes precedence and you
+land on the exact line and column.
+</p>
+
+<p>
+This priority rule may seem counterintuitive, but it actually
+facilitates extensibility: any ibtype <i>you</i> define is newer than every
+built-in, so your recognizers will outrank the built-in ones.
+</p>
+</div>
+</div>
+<div id="outline-container-buttons-by-hand" class="outline-2">
+<h2 id="buttons-by-hand"><span class="section-number-2">8.</span> Buttons by Hand&nbsp;&nbsp;&nbsp<span class="tag"><span class="hyperbole">hyperbole</span>&nbsp;<span class="implicitButtons">implicitButtons</span></span></h2>
+<div class="outline-text-2" id="text-buttons-by-hand">
+<p>
+Recognizers in the cascade do most of the work, but you can also place
+implicit buttons deliberately.  You simply type out any text that will
+be recognized as an implicit button type, and you will find yourself
+doing this more and more as you become better acquainted with Hyperbole.
+</p>
+
+<p>
+A method I love to use: whenever exactly two windows are open,
+pressing <code>C-h h i l</code> instantly drops an unnamed implicit <i>link</i> button
+in the selected window that points at wherever point sits in the other
+window.  I reach for that command constantly while browsing the
+filesystem.  It lets me leave an embedded bookmark, a live
+cross-reference, in whatever document I happen to be writing.
+</p>
+
+
+<div id="orgdbd2c4a" class="figure">
+<p><img src="https://www.chiply.dev/images/ibut-fig4-create.webp" alt="ibut-fig4-create.webp" />
+</p>
+<p><span class="figure-number">Figure 3: </span>Dropping an implicit <i>link</i> button in a narrative document pointing to the location of point in <code>other-window</code></p>
+</div>
+</div>
+</div>
+<div id="outline-container-roll-your-own" class="outline-2">
+<h2 id="roll-your-own"><span class="section-number-2">9.</span> Create Your Own Button Types&nbsp;&nbsp;&nbsp<span class="tag"><span class="hyperbole">hyperbole</span>&nbsp;<span class="elisp">elisp</span></span></h2>
+<div class="outline-text-2" id="text-roll-your-own">
+<p>
+You will get tons of mileage out of the built-in implicit button types
+and actions.  If you are a power user and want to start defining your
+own types through Hyperbole's extension system, this section is for you.
+</p>
+
+<p>
+Hyperbole exposes button-type creation as a ladder of three macros, in
+increasing power.  The first two, <code>defal</code> and <code>defil</code>, help you define
+implicit buttons that contain delimiters.  The third, and the one I use
+most, helps you define implicit buttons for any arbitrary text.
+</p>
+
+<p>
+Those delimiters deserve a note, because I've mentioned that implicit
+buttons need no markup.  <code>defal</code> and <code>defil</code> do reintroduce a little
+(the brackets you wrap around each button) in exchange for letting you
+coin your own vocabulary.  They remain <i>implicit</i> all the same, because
+what makes a button implicit is that there is no hidden stored data
+associated with it; all button attributes are computed by Hyperbole at
+button activation time from the text of the button and its associated
+type definition.  The action is derived from the text by its type every
+time you press the Action Key, never saved per-button the way an
+explicit button's attributes are.
+</p>
+
+<p>
+If these macro names feel recondite, they are actually easy to remember
+once you know what they mean.  I explain the mnemonics below.
+</p>
+</div>
+<div id="outline-container-org930f376" class="outline-3">
+<h3 id="org930f376"><span class="section-number-3">9.1.</span> <code>defal</code>: Define an Action Link</h3>
+<div class="outline-text-3" id="text-9-1">
+<p>
+<b><code>defal</code>: one line.</b> With Hyperbole active, evaluating this expression
+defines an <i>action link</i> type, activated as <code>&lt;type text&gt;</code>, where the
+text substitutes into a template:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><code>(defal gh-issue "https://github.com/rswgnu/hyperbole/issues/%s")
+</code></pre>
+</div>
+
+<p>
+Now <code>&lt;gh-issue 517&gt;</code> in any buffer is a button that browses that issue
+via your preferred web browser (using the <code>browse-url</code> package).
+</p>
+
+<p>
+When defining action link types, the argument after the type name may be
+a URL, a file path (with optional line and column), or a brace-delimited
+key series.
+</p>
+</div>
+</div>
+<div id="outline-container-orged70b6c" class="outline-3">
+<h3 id="orged70b6c"><span class="section-number-3">9.2.</span> <code>defil</code>: Define an Implicit Link</h3>
+<div class="outline-text-3" id="text-9-2">
+<p>
+<b><code>defil</code>: a regular expression.</b> Define an <i>implicit link</i> type from
+delimiters plus a regexp, for patterns living in free text:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><code>(defil jira "[" "]" "PROJ-[0-9]+"
+       "https://mycompany.atlassian.net/browse/\\&amp;")
+</code></pre>
+</div>
+
+<p>
+After this is defined, every <code>[PROJ-1234]</code> in any buffer is now a live
+link into your issue tracker, with <code>\\&amp;</code> (or numbered groups like <code>\\1</code>)
+splicing the matched text into the target.
+</p>
+</div>
+</div>
+<div id="outline-container-org4018cee" class="outline-3">
+<h3 id="org4018cee"><span class="section-number-3">9.3.</span> <code>defib</code>: Define an Implicit Button</h3>
+<div class="outline-text-3" id="text-9-3">
+<p>
+<b><code>defib</code>: full Lisp.</b> When the pattern or the action needs logic, you
+can write the recognizer yourself with the full power of Elisp.  The
+body must call <code>ibut:label-set</code> to mark the button's text, and then
+<code>hact</code> to fire an action (which may be a Hyperbole-defined action type
+or a regular Elisp function):
+</p>
+
+<div class="org-src-container">
+<pre class="src src-emacs-lisp"><code>(defib cve ()
+  "When point is within a CVE identifier, display its NVD entry."
+  (let ((case-fold-search nil))
+    (save-excursion
+      (skip-chars-backward "CVE0-9-")
+      (when (looking-at "CVE-[0-9]\\{4\\}-[0-9]\\{4,\\}")
+        ;; call =ibut:label-set=
+        (ibut:label-set (match-string-no-properties 0)
+                        (match-beginning 0) (match-end 0))
+        ;; call =hact=
+        (hact 'www-url
+              (concat "https://nvd.nist.gov/vuln/detail/"
+                      (match-string-no-properties 0)))))))
+</code></pre>
+</div>
+
+<p>
+Once you evaluate that, every <code>CVE-2024-3094</code> across your mail, feeds,
+and source comments becomes a reference to a vulnerability record.
+</p>
+</div>
+</div>
+<div id="outline-container-org84f89dd" class="outline-3">
+<h3 id="org84f89dd"><span class="section-number-3">9.4.</span> Closing Thoughts on Button Crafting</h3>
+<div class="outline-text-3" id="text-9-4">
+<p>
+The set of buttons that you can create with Hyperbole is bounded only by
+your imagination.  Ramin Honary observes that "you have the power to define
+implicit button types and actions for yourself", and provides useful
+examples: project names that rearrange your windows, dates that open
+your calendar, person names that pull up contact info, hashtags that
+trigger searches<sup><a id="fnr.honary" class="footref" href="https://www.chiply.dev/#fn.honary" role="doc-backlink">2</a></sup>.  John Wiegley explains why this
+matters<sup><a id="fnr.wiegley.1" class="footref" href="https://www.chiply.dev/#fn.wiegley" role="doc-backlink">1</a></sup>:
+</p>
+
+<blockquote>
+<p>
+We depend on human readers to infer the meaning of references from
+context <i>all the time</i>.  If we say our algorithm implements a red-black
+tree, we assume they'll go to Wikipedia or a CS text book if they don't
+know what red-black trees are.  It's quite easy to add new,
+contextually-sensitive recognizers, and actions, so that you can teach
+Emacs to become more aware of how you use it to manage information.
+</p>
+
+<p>
+&mdash; John Wiegley
+</p>
+</blockquote>
+
+<p>
+While Hyperbole ships with useful button types, keep in mind that any
+notation you already use, in commit messages, tickets, lab notes, or
+code review, can become a button with a simple <code>defib</code> macro.
+</p>
+</div>
+</div>
+</div>
+<div id="outline-container-try-it" class="outline-2">
+<h2 id="try-it"><span class="section-number-2">10.</span> Try It&nbsp;&nbsp;&nbsp<span class="tag"><span class="hyperbole">hyperbole</span></span></h2>
+<div class="outline-text-2" id="text-try-it">
+<p>
+The install snippet from the <a href="https://www.chiply.dev/post-hyperbole-hywiki#getting-started">first post</a> is all the setup you need.  Then
+paste a few lines into <code>*scratch*</code> and press <code>M-RET</code> on each:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-text"><code>~/.emacs.d/init.el
+https://www.gnu.org/software/hyperbole/
+{C-h h d d}
+"(hyperbole)Implicit Buttons"
+</code></pre>
+</div>
+
+<p>
+That third line, a key series button, opens Hyperbole's interactive
+DEMO, which is itself a buffer full of implicit buttons to explore.  The
+system demonstrates itself with itself, which is about as Emacsian as it
+gets.  As I like to say, Emacs can teach you more about Emacs than I
+ever could, and the same is true of Hyperbole.
+</p>
+</div>
+</div>
+<div id="outline-container-further-reading" class="outline-2">
+<h2 id="further-reading"><span class="section-number-2">11.</span> Further Reading</h2>
+<div class="outline-text-2" id="text-further-reading">
+<p>
+The <a href="https://www.gnu.org/software/hyperbole/man/hyperbole.html#Implicit-Buttons">Implicit Buttons chapter</a> of the Hyperbole manual covers every
+built-in type and the full <code>defib</code> API.  John Wiegley's <a href="https://lists.gnu.org/archive/html/hyperbole-users/2019-01/msg00037.html">Using Hyperbole:
+A Motivation</a> and Ramin Honary's <a href="https://tilde.town/~ramin_hal9001/articles/intro-to-hyperbole.html">Introduction to Hyperbole</a>, both quoted
+here and in the <a href="https://www.chiply.dev/post-hyperbole-hywiki">previous post</a>, remain the best independent
+introductions.
+</p>
+</div>
+</div>
+<div id="footnotes">
+<h2 class="footnotes">Footnotes: </h2>
+<div id="text-footnotes">
+
+<div class="footdef"><sup><a id="fn.wiegley" class="footnum" href="https://www.chiply.dev/#fnr.wiegley" role="doc-backlink">1</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+John Wiegley, "Using Hyperbole: A Motivation", <a href="https://lists.gnu.org/archive/html/hyperbole-users/2019-01/msg00037.html">lists.gnu.org/archive/html/hyperbole-users/2019-01/msg00037.html</a>.  Wiegley is a longtime maintainer of GNU Emacs.
+</p></div></div>
+
+<div class="footdef"><sup><a id="fn.honary" class="footnum" href="https://www.chiply.dev/#fnr.honary" role="doc-backlink">2</a></sup> <div class="footpara" role="doc-footnote"><p class="footpara">
+Ramin Honary, "Introduction to Hyperbole", <a href="https://tilde.town/~ramin_hal9001/articles/intro-to-hyperbole.html">tilde.town/~ramin<sub>hal9001</sub>/articles/intro-to-hyperbole.html</a>.
+</p></div></div>
+
+
+</div>
+</div>

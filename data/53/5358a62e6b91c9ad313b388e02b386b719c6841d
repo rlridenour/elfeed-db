@@ -1,0 +1,93 @@
+<p>
+I read a lot of PDFs in Emacs, and most of the time <code>doc-view</code> is perfectly happy showing me one page at a time. The moment I want two pages side by side, though, the built-in tools run out of road. I tried <code>follow-mode</code> in a doc-view buffer more than once, because it is the obvious thing to reach for, and every time I ended up with two windows showing the same page, or one window refusing to move at all. The reason is simple enough: <code>follow-mode</code> works by juggling <code>window-start</code> and <code>window-end</code> in a text buffer, while <code>doc-view</code> keeps the current page for each window in a per-window overlay. There is no useful text to scroll, so follow-mode has nothing to follow.
+</p>
+
+
+<div id="orgb243e50" class="figure">
+<p><img loading="lazy" class="img-fluid rounded" src="/static/emacs/20261203120000-emacs--Doc-View-Follow-Keeping-the-Last-Page-on-the-Right.jpg" alt="20261203120000-emacs--Doc-View-Follow-Keeping-the-Last-Page-on-the-Right.jpg" width="100%" />
+</p>
+</div>
+
+<p>
+The package that does the job is <a href="https://elpa.gnu.org/packages/doc-view-follow.html">doc-view-follow</a>. It is the document equivalent of <code>follow-mode</code>: split the frame, open the PDF, and the left window shows page N while the right shows page N+1; <code>n</code> and <code>p</code> keep the pair moving together.
+</p>
+
+<p>
+Setup is two lines:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-elisp"><code>  (global-doc-view-follow-mode 1)
+  (<span style="color: #e68183; font-weight: bold;">setopt</span> doc-view-follow-hijack t)
+</code></pre>
+</div>
+
+<p>
+The second line is the nice bit. Without it, <code>M-x follow-mode</code> in a PDF still turns on the text version, which does nothing useful. With <code>doc-view-follow-hijack</code> set, <code>follow-mode</code> checks the major mode, sees a document buffer, and delegates to <code>doc-view-follow-mode</code> instead!
+</p>
+
+<p>
+The package itself does the obvious thing: after every <code>doc-view-goto-page</code> it takes the selected window's page, works out which position that window occupies in the follow chain, and assigns consecutive pages to the other windows. That works beautifully until you reach the end of the document. On a four-page PDF with two windows, pages 3 and 4 are up, and pressing <code>n</code> in the left window moves it to page 4. The sync then computes page 5 for the right window and calls <code>doc-view-follow-set-page</code>, which clamps it to 4, so both windows show page 4. Press <code>n</code> again and nothing changes except that the last page has been photocopied into every pane. With three windows the effect is even more obvious: 4, 4, 4.
+</p>
+
+<p>
+The flaw is that the package clamps each window's page independently. What I want is to clamp the <b>first</b> page in the chain, so the last page always lands in the last window. If the document has N pages and the chain has W windows, the first page can be at most N - (W - 1); after that the pages fall out as first, first+1, and so on, and the end of the document is a proper spread rather than a repeated page.
+</p>
+
+<div class="org-src-container">
+<pre class="src src-elisp"><code>  (<span style="color: #e68183; font-weight: bold;">defun</span> <span style="color: #87c095; font-weight: bold;">my/doc-view-follow--sync-pages</span> (<span style="color: #d9bb80;">&amp;rest</span> _)
+    <span style="color: #e1d7c0;">"Synchronize document pages, stopping at the last page.
+  This replaces `</span><span style="color: #d3a0bc;">doc-view-follow-sync-pages</span><span style="color: #e1d7c0;">' from doc-view-follow 0.3.2.
+  That function clamps each window's page independently, which repeats the
+  final page in every window at the end of a document.  Clamping the first
+  page in the chain instead keeps the final page in the last window and
+  makes forward navigation stop there."</span>
+    (<span style="color: #e68183; font-weight: bold;">when</span> (<span style="color: #e68183; font-weight: bold;">and</span> doc-view-follow-mode (not doc-view-follow--sync-in-progress))
+      (<span style="color: #e68183; font-weight: bold;">let</span> ((doc-view-follow--sync-in-progress t)
+            (windows (follow-all-followers)))
+        (<span style="color: #e68183; font-weight: bold;">when</span> (&gt; (length windows) 1)
+          (<span style="color: #e68183; font-weight: bold;">let*</span> ((selected (selected-window))
+                 (selected-page (doc-view-follow-get-page major-mode))
+                 (idx (<span style="color: #e68183; font-weight: bold;">or</span> (seq-position windows selected) 0))
+                 (last (- (doc-view-follow-get-page-count major-mode)
+                          (1- (length windows))))
+                 (page (max 1 (min (- selected-page idx) last))))
+            (<span style="color: #e68183; font-weight: bold;">dolist</span> (win windows)
+              (<span style="color: #e68183; font-weight: bold;">unless</span> (<span style="color: #e68183; font-weight: bold;">and</span> (eq win selected) (= page selected-page))
+                (<span style="color: #e68183; font-weight: bold;">with-selected-window</span> win
+                  (doc-view-follow-set-page page major-mode)))
+              (<span style="color: #e68183; font-weight: bold;">setq</span> page (1+ page))))))))
+
+  (<span style="color: #e68183; font-weight: bold;">defun</span> <span style="color: #87c095; font-weight: bold;">my/doc-view-follow-fix-enable</span> ()
+    <span style="color: #e1d7c0;">"Make `</span><span style="color: #d3a0bc;">doc-view-follow</span><span style="color: #e1d7c0;">' stop at the final page.
+  Installs `</span><span style="color: #d3a0bc;">my/doc-view-follow--sync-pages</span><span style="color: #e1d7c0;">' as an override for
+  `</span><span style="color: #d3a0bc;">doc-view-follow-sync-pages</span><span style="color: #e1d7c0;">'.  Call after loading doc-view-follow; it is
+  safe to call more than once."</span>
+    (<span style="color: #e68183; font-weight: bold;">unless</span> (advice-member-p #'my/doc-view-follow--sync-pages
+                             'doc-view-follow-sync-pages)
+      (advice-add 'doc-view-follow-sync-pages <span style="color: #e39b7b;">:override</span>
+                  #'my/doc-view-follow--sync-pages)))
+</code></pre>
+</div>
+
+<p>
+Then the package block becomes:
+</p>
+
+<div class="org-src-container">
+<pre class="src src-elisp"><code>  (<span style="color: #e68183; font-weight: bold;">use-package</span> doc-view-follow
+    <span style="color: #e39b7b;">:if</span> (version&lt;= <span style="color: #87af87;">"29.1"</span> emacs-version)
+    <span style="color: #e39b7b;">:config</span>
+    (<span style="color: #e68183; font-weight: bold;">setopt</span> doc-view-follow-hijack t)
+    (global-doc-view-follow-mode 1)
+    (my/doc-view-follow-fix-enable))
+</code></pre>
+</div>
+
+<p>
+I tested it with a four-page PDF and both two and three-window layouts. Two-up now ends at 3/4, three-up at 2/3/4, and another <code>n</code> does nothing.
+</p>
+
+<p>
+The package itself is otherwise exactly what I wanted!
+</p>

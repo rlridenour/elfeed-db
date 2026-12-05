@@ -1,0 +1,88 @@
+<p><a href="https://man.netbsd.org/mprotect.2">mprotect</a> is a system call that assigns
+a particular permission to memory pages. The permissions can be <strong>READ</strong>, <strong>WRITE</strong>,
+or <strong>EXEC</strong>.</p>
+<p>It&rsquo;s often used in conjunction with <a href="https://man.netbsd.org/mmap.2">mmap</a>, which
+can allocate memory for you similarly to <a href="https://man.netbsd.org/malloc.3">malloc</a>.</p>
+<p>The reason <strong>mprotect</strong> exists is, as described above, to manipulate the
+memory permissions.<br/>
+But why would we want to manipulate those permissions in the first place?</p>
+<p>Here are a couple of use cases:</p>
+<h2 id="protect-from-buffer-overflows">Protect from buffer overflows</h2>
+<p>We can allocate memory for, let&rsquo;s say, user input and then append a PROT_NONE
+memory page at the end of it. PROT_NONE means no permissions, as you might have
+guessed, so any access to this memory (even for reading purposes) will
+trigger an error.<br/>
+In this case, if too much data gets into the buffer, the program is just killed
+(by default).</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;"><code class="language-c" data-lang="c"><span style="display:flex;"><span><span style="color:#75715e">#include</span> <span style="color:#75715e">&lt;stdio.h&gt;</span><span style="color:#75715e">
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e">#include</span> <span style="color:#75715e">&lt;sys/mman.h&gt;</span><span style="color:#75715e">
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e">#include</span> <span style="color:#75715e">&lt;unistd.h&gt;</span><span style="color:#75715e">
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e"></span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">int</span> <span style="color:#a6e22e">main</span>(<span style="color:#66d9ef">void</span>) {
+</span></span><span style="display:flex;"><span>  <span style="color:#66d9ef">int</span> page <span style="color:#f92672">=</span> <span style="color:#a6e22e">getpagesize</span>();
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>  <span style="color:#75715e">// Allocate 2 pages: [ writable page ][ guard page ]
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e"></span>  <span style="color:#66d9ef">char</span> <span style="color:#f92672">*</span>mem <span style="color:#f92672">=</span> <span style="color:#a6e22e">mmap</span>(NULL, page <span style="color:#f92672">*</span> <span style="color:#ae81ff">2</span>, PROT_READ <span style="color:#f92672">|</span> PROT_WRITE, MAP_PRIVATE <span style="color:#f92672">|</span> MAP_ANON, <span style="color:#f92672">-</span><span style="color:#ae81ff">1</span>, <span style="color:#ae81ff">0</span>);
+</span></span><span style="display:flex;"><span>  <span style="color:#a6e22e">mprotect</span>(mem <span style="color:#f92672">+</span> page, page, PROT_NONE); <span style="color:#75715e">// Mark second page with PROT_NONE
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e"></span>
+</span></span><span style="display:flex;"><span>  <span style="color:#75715e">// Point *buf to the end of the first page
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e"></span>  <span style="color:#75715e">// 5 bytes before the second page starts
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e"></span>  <span style="color:#66d9ef">char</span> <span style="color:#f92672">*</span>buf <span style="color:#f92672">=</span> mem <span style="color:#f92672">+</span> page <span style="color:#f92672">-</span> <span style="color:#ae81ff">5</span>;
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>  <span style="color:#75715e">// 3 chars + \n + \0 == magic constant 5 from above
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e"></span>  <span style="color:#a6e22e">printf</span>(<span style="color:#e6db74">&#34;Enter up to 3 chars (4+ will overflow into PROT_NONE): &#34;</span>);
+</span></span><span style="display:flex;"><span>  <span style="color:#a6e22e">fgets</span>(buf, <span style="color:#ae81ff">1024</span>, stdin);
+</span></span><span style="display:flex;"><span>  <span style="color:#a6e22e">printf</span>(<span style="color:#e6db74">&#34;OK, you entered: %s&#34;</span>, buf); <span style="color:#75715e">// you won&#39;t see it if more than 3 chars are entered.
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e"></span>
+</span></span><span style="display:flex;"><span>  <span style="color:#66d9ef">return</span> <span style="color:#ae81ff">0</span>;
+</span></span><span style="display:flex;"><span>}
+</span></span></code></pre></div><h2 id="locking-config-data-as-readonly">Locking config data as ReadOnly</h2>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;"><code class="language-c" data-lang="c"><span style="display:flex;"><span><span style="color:#75715e">#include</span> <span style="color:#75715e">&lt;stdio.h&gt;</span><span style="color:#75715e">
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e">#include</span> <span style="color:#75715e">&lt;sys/mman.h&gt;</span><span style="color:#75715e">
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e">#include</span> <span style="color:#75715e">&lt;unistd.h&gt;</span><span style="color:#75715e">
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e"></span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">int</span> <span style="color:#a6e22e">main</span>(<span style="color:#66d9ef">void</span>) {
+</span></span><span style="display:flex;"><span>  <span style="color:#66d9ef">size_t</span> size <span style="color:#f92672">=</span> <span style="color:#a6e22e">getpagesize</span>();
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>  <span style="color:#75715e">// Allocate memory for the config variable below.
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e"></span>  <span style="color:#66d9ef">int</span> <span style="color:#f92672">*</span>config <span style="color:#f92672">=</span> <span style="color:#a6e22e">mmap</span>(NULL, size, PROT_READ <span style="color:#f92672">|</span> PROT_WRITE,
+</span></span><span style="display:flex;"><span>                     MAP_PRIVATE <span style="color:#f92672">|</span> MAP_ANON, <span style="color:#f92672">-</span><span style="color:#ae81ff">1</span>, <span style="color:#ae81ff">0</span>);
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>  <span style="color:#75715e">// Write/load config data.
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e"></span>  <span style="color:#75715e">// Usually it&#39;s JSON here or some C struct, but
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e"></span>  <span style="color:#75715e">// we can have just a number.
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e"></span>  <span style="color:#f92672">*</span>config <span style="color:#f92672">=</span> <span style="color:#ae81ff">42</span>;
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>  <span style="color:#75715e">// Mark the whole config as read only.
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e"></span>  <span style="color:#a6e22e">mprotect</span>(config, size, PROT_READ);
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>  <span style="color:#75715e">// Prove we can read it. No problem.
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e"></span>  <span style="color:#a6e22e">printf</span>(<span style="color:#e6db74">&#34;Locked config:  %d</span><span style="color:#ae81ff">\n</span><span style="color:#e6db74">&#34;</span>, <span style="color:#f92672">*</span>config);
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>  <span style="color:#75715e">// This will crash the program.
+</span></span></span><span style="display:flex;"><span><span style="color:#75715e"></span>  <span style="color:#f92672">*</span>config <span style="color:#f92672">=</span> <span style="color:#ae81ff">99</span>;
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>  <span style="color:#66d9ef">return</span> <span style="color:#ae81ff">0</span>;
+</span></span><span style="display:flex;"><span>}
+</span></span></code></pre></div><h2 id="why-not-just-control-the-access-in-the-code">Why not just control the access in the code</h2>
+<p>When I saw <strong>mprotect</strong>, I didn&rsquo;t fully get it because why would you mark memory
+with special permissions using this call instead of just using that memory in the way
+you intend it. As in, just never write to a memory block to make it ReadOnly.</p>
+<p>This, of course, doesn&rsquo;t work well because when the source code grows, someone
+(or maybe even you) will write into that memory by accident. Or, even worse, some
+bad actor can overwrite the memory for you.</p>
+<p>Abstractions can solve this to some degree. Look at the example above where we
+created the <strong>config</strong> variable. We can agree, as engineers working on the code, that
+we never touch <strong>config</strong> directly and use the <strong>read_config</strong> function only. By not having
+a <strong>write_config</strong> function, we sort of protect ourselves from accidentally writing into it.</p>
+<p>But the whole point of <strong>mprotect</strong> is to actually signal to the CPU
+(and its Memory Management Unit) that a memory block is ReadOnly, and CPU will reject
+the access for you. You don&rsquo;t need to check anything. Despite being a much quicker
+way of checking the boundaries, it&rsquo;s also the same abstraction layer I
+mentioned above, just in a different form.</p>
+<p>Think of it as a schema definition for your database, where instead of defining
+column types like<br/>
+<strong>CREATE TABLE table_name (column1 INT);</strong><br/>
+you define protection modes like<br/>
+<strong>mprotect(config, size, PROT_READ);</strong></p>

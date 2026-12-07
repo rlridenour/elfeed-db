@@ -1,0 +1,36 @@
+<p>I often switch between two computers, and every time I do I’m greeted by a bunch of Git repos that are a few days (or weeks) behind. I typically keep related projects under a single parent folder (e.g. <code class="language-plaintext highlighter-rouge">~/projects</code> or <code class="language-plaintext highlighter-rouge">~/work</code>), so from time to time I find it useful to just sync everything there in one go. It’s simply faster than visiting the repos one by one and discovering that you’ve forgotten to pull only after something breaks.</p><p>Git doesn’t have a built-in command for this, but a simple shell loop gets the job done. Here’s how it looks in the three shells I’ve used the most over the years.</p><h2 id="bash">Bash</h2><div class="language-bash highlighter-rouge"><div class="highlight">class="highlight"><code><table class="rouge-table"><tbody><tr><td class="rouge-gutter gl"><pre class="lineno">1
+2
+3
+4
+5
+6
+</pre><td class="rouge-code"><pre><span class="k">for </span>d <span class="k">in</span> <span class="k">*</span>/.git<span class="p">;</span> <span class="k">do</span>
+  <span class="o">[</span> <span class="nt">-e</span> <span class="s2">"</span><span class="nv">$d</span><span class="s2">"</span> <span class="o">]</span> <span class="o">||</span> <span class="k">continue
+  </span><span class="nv">repo</span><span class="o">=</span><span class="k">${</span><span class="nv">d</span><span class="p">%/.git</span><span class="k">}</span>
+  <span class="nb">echo</span> <span class="s2">"== </span><span class="nv">$repo</span><span class="s2">"</span>
+  git <span class="nt">-C</span> <span class="s2">"</span><span class="nv">$repo</span><span class="s2">"</span> pull <span class="nt">--rebase</span> <span class="nt">--autostash</span>
+<span class="k">done</span>
+</pre></div></div><p>Globbing for <code class="language-plaintext highlighter-rouge">*/.git</code> means we only touch the subfolders that are actually Git repos. The <code class="language-plaintext highlighter-rouge">-e</code> check is there because Bash leaves a glob that matches nothing as it is, and you don’t want to run <code class="language-plaintext highlighter-rouge">git -C '*'</code>.</p><p><code class="language-plaintext highlighter-rouge">git -C</code> saves us from <code class="language-plaintext highlighter-rouge">cd</code>-ing in and out of each folder, and <code class="language-plaintext highlighter-rouge">--autostash</code> means that a dirty working tree won’t get in the way of the pull. Drop <code class="language-plaintext highlighter-rouge">--rebase</code> if you prefer merges.</p><h2 id="zsh">Zsh</h2><p>Zsh’s glob qualifiers make this a bit more compact:</p><div class="language-zsh highlighter-rouge"><div class="highlight">class="highlight"><code><table class="rouge-table"><tbody><tr><td class="rouge-gutter gl"><pre class="lineno">1
+2
+3
+4
+</pre><td class="rouge-code"><pre><span class="k">for </span>d <span class="k">in</span> <span class="k">*</span>/.git<span class="o">(</span>N:h<span class="o">)</span><span class="p">;</span> <span class="k">do
+  </span><span class="nb">echo</span> <span class="s2">"== </span><span class="nv">$d</span><span class="s2">"</span>
+  git <span class="nt">-C</span> <span class="s2">"</span><span class="nv">$d</span><span class="s2">"</span> pull <span class="nt">--rebase</span> <span class="nt">--autostash</span>
+<span class="k">done</span>
+</pre></div></div><p><code class="language-plaintext highlighter-rouge">N</code> makes the glob expand to nothing when there are no matches, and <code class="language-plaintext highlighter-rouge">:h</code> (“head”) strips the trailing <code class="language-plaintext highlighter-rouge">/.git</code>. Cryptic, but handy.</p><h2 id="fish">Fish</h2><p>Fish is my current shell, and (as usual) its version is the one I find easiest to read:</p><pre><code class="language-fish">for d in */.git
+    set repo (path dirname $d)
+    echo "== $repo"
+    git -C $repo pull --rebase --autostash
+end
+</code></pre><p>No quoting to worry about, and a <code class="language-plaintext highlighter-rouge">for</code> loop over a glob that matches nothing is simply a loop that doesn’t run. <code class="language-plaintext highlighter-rouge">path</code> was added in Fish 3.5, so on older versions you’ll need the good old <code class="language-plaintext highlighter-rouge">dirname</code>.</p><p>I’ve saved this as a function, so I don’t have to remember any of it:</p><pre><code class="language-fish">function git-pull-all --description "Pull all Git repos in the current folder"
+    for d in */.git
+        set repo (path dirname $d)
+        echo "== $repo"
+        git -C $repo pull --rebase --autostash
+    end
+end
+funcsave git-pull-all
+</code></pre><h2 id="going-faster">Going faster</h2><p>The loops above update the repos one at a time, which gets slow when you have dozens of them. <code class="language-plaintext highlighter-rouge">xargs</code> can run the pulls in parallel, and this one works the same in all three shells:</p><div class="language-shell highlighter-rouge"><div class="highlight">class="highlight"><code><table class="rouge-table"><tbody><tr><td class="rouge-gutter gl"><pre class="lineno">1
+</pre><td class="rouge-code"><pre><span class="nb">ls</span> <span class="nt">-d</span> <span class="k">*</span>/.git | xargs <span class="nt">-P</span> 8 <span class="nt">-I</span><span class="o">{}</span> git <span class="nt">-C</span> <span class="o">{}</span>/.. pull <span class="nt">--rebase</span> <span class="nt">--autostash</span>
+</pre></div></div><p>The price you pay is that the output from the different repos gets interleaved, so it’s harder to tell which repo had a problem. I use the plain loop most of the time and reach for the parallel version only when I’m in a hurry.</p><p>And if you just want to see what’s new without touching your local branches, replace the pull with <code class="language-plaintext highlighter-rouge">fetch --all --prune</code>.</p><h2 id="what-about-you">What about you?</h2><p>I know there are plenty of dedicated tools for managing a bunch of repos, but so far a few lines of shell have been enough for me. Do you have other interesting ideas for tackling this problem? I’d love to hear about them in the comments!</p><p>That’s all I have for you today. Keep hacking!</p>

@@ -1,0 +1,169 @@
+<p>They say real tough guys don&rsquo;t make backups. That&rsquo;s one.
+They say there are two kinds of people: those who make backups and those who will eventually start making them. That&rsquo;s two.
+They say users of other editors envy Emacs users because Emacs makes backups for them. That&rsquo;s three.</p>
+<p>As you have probably guessed, only the third statement is true.</p>
+<p>In this episode, I&rsquo;ll cover three closely related subjects:</p>
+<ul>
+<li>backup copies,</li>
+<li>auto-saving,</li>
+<li>recovery.</li>
+</ul>
+<h1 id="backup-copies">Backup copies
+</h1><p>Traditionally, you might make a backup at the beginning of a work session to preserve, say, yesterday&rsquo;s results. Emacs handles this automatically: the first time you save a modified file, it backs up the file&rsquo;s previous contents. Another backup is normally made on the first save of the next editing session. (A small clarification: a new session can mean starting Emacs again later, or simply killing the buffer and visiting the file once more.)</p>
+<p>That&rsquo;s a perfectly reasonable arrangement. But if you need backups more often, try <code>C-u C-x C-s</code>. There is a catch: it <strong>saves the current version and marks it for backup the next time the file is saved</strong>. The <code>C-u</code> prefix does not instantly produce an additional backup of the newly saved version.</p>
+<p>Or you could write a function like this:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(defun do-the-backup-now ()
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Make an on-demand backup, for everyone.&#34;</span>
+</span></span><span style="display:flex;"><span> (interactive)
+</span></span><span style="display:flex;"><span> (if (not <span style="color:#a6e22e">buffer-file-name</span>)
+</span></span><span style="display:flex;"><span> (<span style="color:#a6e22e">message</span> <span style="color:#e6db74">&#34;This buffer is not visiting a file.&#34;</span>)
+</span></span><span style="display:flex;"><span> (let ((buffer-backed-up <span style="color:#66d9ef">nil</span>))
+</span></span><span style="display:flex;"><span> (backup-buffer)
+</span></span><span style="display:flex;"><span> (<span style="color:#a6e22e">message</span> <span style="color:#e6db74">&#34;Checked backup for: %s&#34;</span>
+</span></span><span style="display:flex;"><span> (<span style="color:#a6e22e">file-name-nondirectory</span> <span style="color:#a6e22e">buffer-file-name</span>)))))
+</span></span></code></pre></div><p>And call it whenever you like. The interesting part is <code>backup-buffer</code>, which is not an interactive command by itself. Remember, though: it backs up <strong>the contents of the file on disk</strong>, not unsaved changes in the buffer. It is no substitute for <code>save-buffer</code>. Also, <code>backup-buffer</code> respects Emacs&rsquo;s backup settings and restrictions; the message above is not an unconditional guarantee that a fresh file was created.</p>
+<h2 id="how-is-a-backup-made">How is a backup made?
+</h2><p>There are two basic techniques:</p>
+<ul>
+<li>copy the original file under a new name,</li>
+<li>rename the original file and write the new contents under the old name.</li>
+</ul>
+<p>Both have their advantages.</p>
+<p><strong>Copying</strong> is preferable if you need <strong>hard links</strong> to keep pointing to the same file that you are updating. If Emacs renamed the original file to become its backup, those hard links would continue to point to the old inode, while the newly saved file would have a different one.</p>
+<p><strong>Renaming</strong> can make more sense if hard links are not a concern and, for example, the local or remote filesystem is slow enough that copying a file would take a noticeable amount of time.</p>
+<p>The preferred method is controlled by <code>backup-by-copying</code>:</p>
+<ul>
+<li>if it is non-<code>nil</code>, Emacs makes backups by copying,</li>
+<li>if it is <code>nil</code>, Emacs may make them by renaming the original file.</li>
+</ul>
+<p>That is not an unconditional switch. Emacs also considers other settings and circumstances. For example, <code>backup-by-copying-when-linked</code> favors copying when a file has multiple hard links, while <code>backup-by-copying-when-mismatch</code> addresses situations involving differences in file ownership or group. So think of <code>nil</code> as permission to rename, rather than an ironclad order.</p>
+<h2 id="where-do-backups-go">Where do backups go?
+</h2><p>By default, Emacs puts a backup next to the original file and appends a <strong>tilde</strong> to its name.</p>
+<p>Of course, you can change that location. You can even send particular names, filename extensions (who came up with that ridiculous term?), or entire directory trees somewhere else, or exclude them from backups altogether.</p>
+<p>As usual, it all comes down to a suitable portion of Emacs Lisp. Here the relevant variable is <code>backup-directory-alist</code>.</p>
+<p>You can customize it with <code>M-x customize-variable</code>:</p>
+<p><img alt="backup-directory-alist" class="gallery-image" data-flex-basis="1113px" data-flex-grow="463" height="133" loading="lazy" sizes="(max-width: 767px) calc(100vw - 30px), (max-width: 1023px) 700px, (max-width: 1279px) 950px, 1232px" src="https://dev.iostream.pl/posts/2026-11-26/backup-directory-alist.png" width="617"></p>
+<p>or put this in your <code>init.el</code>:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(setq backup-directory-alist <span style="color:#f92672">&#39;</span>((<span style="color:#e6db74">&#34;.&#34;</span> <span style="color:#f92672">.</span> <span style="color:#e6db74">&#34;/proj/backup/emacs/&#34;</span>)))
+</span></span></code></pre></div><p>Separate directories for particular projects or paths? Certainly:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(setq backup-directory-alist
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">&#39;</span>((<span style="color:#e6db74">&#34;^/proj/some/app/&#34;</span> <span style="color:#f92672">.</span> <span style="color:#e6db74">&#34;/backup/some-app/&#34;</span>)
+</span></span><span style="display:flex;"><span> (<span style="color:#e6db74">&#34;.&#34;</span> <span style="color:#f92672">.</span> <span style="color:#e6db74">&#34;~/my-backups/other/&#34;</span>)))
+</span></span></code></pre></div><p>Emacs checks the rules in order and uses the first match. The first item in each pair is a <strong>regular expression</strong>, not simply a directory name.</p>
+<p>What will the backup be called? The authors of Emacs wisely noticed that different directories may contain files with identical names, so Emacs uses the original file&rsquo;s full path to avoid collisions, replacing directory separators (<code>/</code>) with exclamation marks. For example:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>!proj!cpp!mydockapp!src!main.c~
+</span></span></code></pre></div><p>might be a backup of:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>/proj/cpp/mydockapp/src/main.c
+</span></span></code></pre></div><p>Can you exclude particular files or directories? You certainly can:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(setq backup-directory-alist
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">&#39;</span>((<span style="color:#e6db74">&#34;\\.gpg\\&#39;&#34;</span> <span style="color:#f92672">.</span> <span style="color:#66d9ef">nil</span>)
+</span></span><span style="display:flex;"><span> (<span style="color:#e6db74">&#34;\\.vault\\&#39;&#34;</span> <span style="color:#f92672">.</span> <span style="color:#66d9ef">nil</span>)
+</span></span><span style="display:flex;"><span> (<span style="color:#e6db74">&#34;.&#34;</span> <span style="color:#f92672">.</span> <span style="color:#e6db74">&#34;/proj/emacs/backup/&#34;</span>)))
+</span></span></code></pre></div><p>For files ending in <code>.gpg</code> or <code>.vault</code>, the destination is <code>nil</code>, which means <strong>do not make backups of these files</strong>. Note the distinction: a matching entry whose destination is <code>nil</code> disables backups for matching files, whereas setting the <em>entire</em> <code>backup-directory-alist</code> variable to <code>nil</code> simply restores the normal location beside the original file.</p>
+<p>If the destination backup directory does not exist, Emacs will try to create it.</p>
+<p>The path may also be relative, for example:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(setq backup-directory-alist <span style="color:#f92672">&#39;</span>((<span style="color:#e6db74">&#34;.&#34;</span> <span style="color:#f92672">.</span> <span style="color:#e6db74">&#34;here-be-backup/&#34;</span>)))
+</span></span></code></pre></div><p>This may charmingly litter your directory tree with identically named subdirectories full of backups. A relative destination is resolved relative to the original file&rsquo;s directory.</p>
+<h2 id="backups-and-version-control">Backups and version control
+</h2><p>By default, Emacs does not make backup copies of files managed by version control. After all, why would it? But merely placing a file inside a cloned repository does not mean it is actually tracked. If it is untracked, Emacs can still back it up.</p>
+<p>Naturally, you can change this: set <code>vc-make-backup-files</code> to <code>t</code> and Emacs will also make backups of version-controlled files.</p>
+<p>If you only want this behavior in a particular directory, put a <code>.dir-locals.el</code> file there containing:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>((<span style="color:#66d9ef">nil</span> <span style="color:#f92672">.</span> ((vc-make-backup-files <span style="color:#f92672">.</span> <span style="color:#66d9ef">t</span>))))
+</span></span></code></pre></div><p>The initial <code>nil</code> means &ldquo;apply this to all major modes.&rdquo;</p>
+<p>You can also associate directory-local settings with a directory from your <code>init.el</code>:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(dir-locals-set-class-variables
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#39;projects-with-backups</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">&#39;</span>((<span style="color:#66d9ef">nil</span> <span style="color:#f92672">.</span> ((vc-make-backup-files <span style="color:#f92672">.</span> <span style="color:#66d9ef">t</span>)))))
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>(dir-locals-set-directory-class
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;/path/to/your/directory/&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#39;projects-with-backups</span>)
+</span></span></code></pre></div><h2 id="disabling-backups">Disabling backups
+</h2><p>If backup copies get on your nerves, add this to <code>init.el</code>:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(setq make-backup-files <span style="color:#66d9ef">nil</span>)
+</span></span></code></pre></div><p>From that point on, all the wailing and gnashing of teeth over lost work is entirely your responsibility.</p>
+<h2 id="numbered-backups">Numbered backups
+</h2><p>Emacs can number backup files, and anyone who uses backups will probably find that rather useful. Instead of keeping just one file with a trailing tilde, it creates a series:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>file.~1~
+</span></span><span style="display:flex;"><span>file.~2~
+</span></span><span style="display:flex;"><span>file.~3~
+</span></span><span style="display:flex;"><span>...
+</span></span><span style="display:flex;"><span>file.~1228~
+</span></span><span style="display:flex;"><span>...
+</span></span></code></pre></div><p>Configure it like this:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(setq version-control <span style="color:#66d9ef">t</span>
+</span></span><span style="display:flex;"><span> kept-new-versions <span style="color:#ae81ff">5</span>
+</span></span><span style="display:flex;"><span> kept-old-versions <span style="color:#ae81ff">2</span>
+</span></span><span style="display:flex;"><span> delete-old-versions <span style="color:#66d9ef">t</span>)
+</span></span></code></pre></div><p>Here:</p>
+<ul>
+<li><code>version-control</code> enables numbered backups,</li>
+<li><code>kept-new-versions</code> sets how many recent versions to keep,</li>
+<li><code>kept-old-versions</code> sets how many of the oldest versions to keep,</li>
+<li><code>delete-old-versions</code> controls whether excess versions are deleted automatically.</li>
+</ul>
+<p>So, after evaluating that code, Emacs:</p>
+<ul>
+<li>creates numbered backups,</li>
+<li>keeps the 5 newest versions,</li>
+<li>keeps the 2 oldest versions,</li>
+<li>does not ask you for permission every time it deletes excess backups.</li>
+</ul>
+<p>What about the versions between those two oldest and five newest copies? Well, they may be deleted during backup cleanup.</p>
+<p>To avoid automatic deletion, the simplest solution is:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(setq version-control <span style="color:#66d9ef">t</span>
+</span></span><span style="display:flex;"><span> delete-old-versions <span style="color:#e6db74">&#39;never</span>)
+</span></span></code></pre></div><p>Alternatively, you could set <code>kept-new-versions</code> to some enormous number. But there is bound to be a nervous developer somewhere for whom a hundred thousand copies still won&rsquo;t be enough.</p>
+<h1 id="auto-saving">Auto-saving
+</h1><p>Another useful feature is auto-saving. Emacs writes a separate file containing changes you have made in the buffer but have not yet saved yourself. By default it attempts to do so:</p>
+<ul>
+<li>after roughly 30 seconds of inactivity,</li>
+<li>after 300 input events (usually keystrokes in practice).</li>
+</ul>
+<p>It is not an absolutely rigid timer: for large buffers, Emacs may increase the idle timeout.</p>
+<p>To change the event interval:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(setq auto-save-interval <span style="color:#ae81ff">200</span>)
+</span></span></code></pre></div><p>And the idle timeout:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(setq auto-save-timeout <span style="color:#ae81ff">20</span>)
+</span></span></code></pre></div><p>You can enable auto-saving by default in <code>init.el</code>:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(setq auto-save-default <span style="color:#66d9ef">t</span>)
+</span></span></code></pre></div><p>Or disable it for newly visited buffers:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(setq auto-save-default <span style="color:#66d9ef">nil</span>)
+</span></span></code></pre></div><p>This behavior is provided by <code>auto-save-mode</code>, which can also be toggled for an individual buffer with <code>M-x auto-save-mode</code>.</p>
+<p>By default, the auto-save file for a local file is created in the same directory as the original, with a name like:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>#filename#
+</span></span></code></pre></div><p>If you choose a separate directory and encode the entire path in the filename, it may look like this:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>#!path!to!file!filename#
+</span></span></code></pre></div><p>How do you choose another directory? For example:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span><span style="color:#75715e">;; 1. Create the target directory if necessary.</span>
+</span></span><span style="display:flex;"><span>(defvar my-auto-save-dir
+</span></span><span style="display:flex;"><span> (<span style="color:#a6e22e">expand-file-name</span> <span style="color:#e6db74">&#34;auto-saves/&#34;</span> user-emacs-directory))
+</span></span><span style="display:flex;"><span>(make-directory my-auto-save-dir <span style="color:#66d9ef">t</span>)
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#75715e">;; 2. Send auto-save files there, preserving unique names.</span>
+</span></span><span style="display:flex;"><span>(setq auto-save-file-name-transforms
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">`</span>((<span style="color:#e6db74">&#34;.*&#34;</span> <span style="color:#f92672">,</span>my-auto-save-dir <span style="color:#66d9ef">t</span>)))
+</span></span></code></pre></div><p>Why do we explicitly create the directory? Because Emacs does not automatically create the designated directory for auto-save files; it expects it to exist. You may encounter an auto-save error if you visit a new file in a directory that has not been created yet.</p>
+<p>This expression is also worth a closer look:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span><span style="color:#f92672">`</span>((<span style="color:#e6db74">&#34;.*&#34;</span> <span style="color:#f92672">,</span>my-auto-save-dir <span style="color:#66d9ef">t</span>))
+</span></span></code></pre></div><p>The backquote introduces <em>quasiquotation</em>. The comma is <code>unquote</code>: it tells Lisp to evaluate the expression following it rather than keep the variable name as a literal symbol. Here, the list receives the current value of <code>my-auto-save-dir</code>. The final <code>t</code> tells Emacs to incorporate the original file&rsquo;s full path into the auto-save name, helping to prevent collisions.</p>
+<p>You can force auto-saving of modified buffers with <code>M-x do-auto-save</code>.</p>
+<h2 id="what-about-auto-save-visited-mode">What about <code>auto-save-visited-mode</code>?
+</h2><p>Despite the similar name, it is a different feature. Ordinary <code>auto-save-mode</code> puts unsaved text <strong>in a separate auto-save file</strong>. By contrast, <code>auto-save-visited-mode</code> writes changes <strong>directly to the file you are visiting</strong>, without waiting for you to press <code>C-x C-s</code>.</p>
+<p>That can be convenient, but it can also make a change permanent before you meant to save it. It is worth knowing which of these features you have enabled. In addition, <code>auto-save-visited-mode</code> has its own interval (<code>auto-save-visited-interval</code>); the previously discussed <code>auto-save-interval</code> and <code>auto-save-timeout</code> do not control it.</p>
+<h1 id="recovering-a-file-from-auto-save">Recovering a file from auto-save
+</h1><p>When you visit a file, Emacs may notice that a newer auto-save file exists and suggest <code>M-x recover-this-file</code>. The command lets you decide whether to recover the text or keep the current version; you can also inspect the differences.</p>
+<p>Recovery means <strong>loading the auto-saved contents into the buffer</strong> in place of the version currently on disk. It does <strong>not</strong> immediately overwrite the original file. You can inspect what was recovered, undo changes, and then deliberately save with <code>C-x C-s</code> if you want to keep it.</p>
+<p>Another useful command is <code>M-x recover-session</code>, which helps retrieve files after a particularly spectacular crash. Emacs displays information about interrupted sessions recorded by the auto-save system and lets you recover their associated files. It does not restore the entire desktop, window layout, or every buffer. Other features, including <code>desktop-save-mode</code>, are intended for that sort of job.</p>
+<h2 id="an-experiment-for-the-skeptics">An experiment for the skeptics
+</h2><p>The best way to understand recovery is to see it work. Naturally, use <strong>a test file and a separate Emacs instance</strong>, not a dissertation you have spent the last three years writing.</p>
+<ol>
+<li>Start a separate instance of Emacs and open a test file that you have already saved to disk.</li>
+<li>Add a few sentences, but do not press <code>C-x C-s</code>.</li>
+<li>Run <code>M-x do-auto-save</code> and verify that the auto-save file exists.</li>
+<li>From another terminal, terminate <strong>only that test instance</strong> with <code>SIGKILL</code>, for example <code>kill -9 PID</code> (double-check the process ID!).</li>
+<li>Visit the file again in Emacs and try <code>M-x recover-this-file</code> or <code>M-x recover-file</code>.</li>
+<li>Compare the recovered text with the on-disk version and decide whether to save it.</li>
+</ol>
+<p>Thanks for making it to the end of this episode. From now on, there will be no more excuses like &ldquo;the dog ate my PhD thesis.&rdquo; Obviously, as of today, it will exist in 36 copies scattered across different locations!</p>
+<p>One small warning before we finish: <strong>Emacs backups are no replacement for proper backups</strong>. If all 36 copies live on the same disk, a disk failure can devour them along with your thesis. No dog required.</p>

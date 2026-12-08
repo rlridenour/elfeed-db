@@ -1,0 +1,227 @@
+<h1 id="installing-k3s">Installing k3s
+</h1>
+ <blockquote>
+ <p>Warning:</p>
+<p>This article describes the preparation, installation, and initial configuration of a Kubernetes cluster.</p>
+<p>You are reading at your own risk. There is a non-zero chance that your life will never be quite the same afterward.</p>
+<p>All procedures described here have been tested.</p>
+<p>Also, no animals were harmed during the writing of this article. Unless we count two flies, six mosquitoes, and one unfortunate snail removed from a home cucumber plantation.</p>
+
+ </blockquote>
+<h1 id="hardware">Hardware
+</h1><p>The cluster consists of the following machines:</p>
+<table>
+ <thead>
+ <tr>
+ <th>Hostname</th>
+ <th>IP Address</th>
+ <th>SBC</th>
+ <th>Architecture</th>
+ <th>RAM</th>
+ <th>Storage</th>
+ <th>Operating System</th>
+ <th>Intended Role</th>
+ </tr>
+ </thead>
+ <tbody>
+ <tr>
+ <td>palladium</td>
+ <td>10.10.10.20</td>
+ <td>Odroid N2</td>
+ <td>arm64</td>
+ <td>4 GB</td>
+ <td>128 GB</td>
+ <td>Armbian</td>
+ <td>tiny-int</td>
+ </tr>
+ <tr>
+ <td>vanadium</td>
+ <td>10.10.10.21</td>
+ <td>Raspberry Pi 5</td>
+ <td>arm64</td>
+ <td>8 GB</td>
+ <td>512 GB</td>
+ <td>Ubuntu Server</td>
+ <td>ci-cd</td>
+ </tr>
+ <tr>
+ <td>iridium</td>
+ <td>10.10.10.24</td>
+ <td>Odroid M2</td>
+ <td>arm64</td>
+ <td>16 GB</td>
+ <td>512 GB</td>
+ <td>Armbian</td>
+ <td>control-plane</td>
+ </tr>
+ <tr>
+ <td>ruthenium</td>
+ <td>10.10.10.25</td>
+ <td>Orange Pi 5 Plus</td>
+ <td>arm64</td>
+ <td>16 GB</td>
+ <td>512 GB</td>
+ <td>Armbian</td>
+ <td>heavy-worker</td>
+ </tr>
+ <tr>
+ <td>tantalum</td>
+ <td>10.10.10.26</td>
+ <td>Raspberry Pi 500</td>
+ <td>arm64</td>
+ <td>16 GB</td>
+ <td>256 GB</td>
+ <td>Ubuntu Server</td>
+ <td>observability</td>
+ </tr>
+ </tbody>
+</table>
+<p>All IP addresses are assigned by the home router using static DHCP reservations based on MAC addresses.</p>
+<h1 id="operating-system-and-required-software">Operating System and Required Software
+</h1><p>All nodes run either Ubuntu Server or Armbian based on Ubuntu Noble.</p>
+<p>Versions may differ slightly, but package management remains identical across the cluster.</p>
+<p>The first step is ensuring that every machine can resolve the names of every other machine.</p>
+<p>At the moment there is no local DNS server, so each host requires an <code>/etc/hosts</code> entry similar to the following:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>10.10.10.20 palladium
+</span></span><span style="display:flex;"><span>10.10.10.21 vanadium
+</span></span><span style="display:flex;"><span>10.10.10.24 iridium
+</span></span><span style="display:flex;"><span>10.10.10.25 ruthenium
+</span></span><span style="display:flex;"><span>10.10.10.26 tantalum
+</span></span></code></pre></div><p>It is also worth adding the same entries to the workstation or laptop used to manage the cluster.</p>
+<p>Windows users may perform the traditional rite of passage and figure out where Microsoft decided to hide the hosts file this decade.</p>
+<h2 id="useful-tools">Useful Tools
+</h2><p>It is highly recommended to install <code>kubectl</code> on your workstation.</p>
+<p>The official installation instructions can be found here:</p>
+<p><a class="link" href="https://kubernetes.io/docs/tasks/tools/install-kubectl-linux/" target="_blank" rel="noopener"
+ >https://kubernetes.io/docs/tasks/tools/install-kubectl-linux/</a></p>
+<p>On every cluster node, install a basic set of utilities:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>sudo apt update <span style="color:#f92672">&amp;&amp;</span> sudo apt install -y <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> curl <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> wget <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> vim <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> git <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> htop <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> net-tools <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> iproute2 <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> iptables <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> ca-certificates <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> gnupg <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> lsb-release <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> jq <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> socat <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> conntrack <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> open-iscsi <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> nfs-common <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> tmux <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> dnsutils <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> tcpdump <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> lsof <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> nc
+</span></span></code></pre></div><p>If you prefer the Emacs lifestyle but do not enjoy &ldquo;the Sixth Editor&rdquo;, replace <code>vim</code> with <code>mg</code>.</p>
+<p>You may also want:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>sudo apt install mc
+</span></span></code></pre></div><p>if navigating directories through a dual-panel interface reminds you of happier times.</p>
+<p>On <code>iridium</code>, I additionally install:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>sudo apt install -y sqlite3
+</span></span></code></pre></div><p>Swap was already disabled during the preparation of the machines, but it is worth double-checking before proceeding.</p>
+<h2 id="kernel-modules">Kernel Modules
+</h2><p>Enable the required kernel modules:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>cat <span style="color:#e6db74">&lt;&lt;EOF | sudo tee /etc/modules-load.d/k3s.conf
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">overlay
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">br_netfilter
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">EOF</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>sudo modprobe overlay
+</span></span><span style="display:flex;"><span>sudo modprobe br_netfilter
+</span></span></code></pre></div><p>Then configure the required kernel parameters:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>cat <span style="color:#e6db74">&lt;&lt;EOF | sudo tee /etc/sysctl.d/k3s.conf
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">net.bridge.bridge-nf-call-iptables=1
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">net.bridge.bridge-nf-call-ip6tables=1
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">net.ipv4.ip_forward=1
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">EOF</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>sudo sysctl --system
+</span></span></code></pre></div><h2 id="cgroups">cgroups
+</h2><p>It is also worth checking whether cgroups are properly enabled:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>cat /proc/cgroups
+</span></span></code></pre></div><p>Some systems may require additional kernel parameters in <code>/boot/cmdline.txt</code>:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>cgroup_enable=cpuset cgroup_enable=memory cgroup_memory=1
+</span></span></code></pre></div><h1 id="kubernetes">Kubernetes
+</h1><p>The chosen distribution is <strong>k3s</strong>.</p>
+<p>It is fully compatible with &ldquo;serious&rdquo; Kubernetes while requiring significantly fewer resources, making it an excellent choice for home labs, edge computing, and IoT deployments.</p>
+<p>Small, lightweight, easy to install, and surprisingly capable. What more could one ask for?</p>
+<h2 id="control-plane">Control Plane
+</h2><p><code>iridium</code> has been selected as the control-plane node because it is the most powerful machine in the cluster.</p>
+<p>The remaining nodes will join as workers with specific responsibilities.</p>
+<p>Install k3s on <code>iridium</code>:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>curl -sfL https://get.k3s.io | sh -s - server <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --node-name iridium <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --node-ip 10.10.10.24 <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --advertise-address 10.10.10.24 <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --write-kubeconfig-mode <span style="color:#ae81ff">644</span> <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --disable traefik
+</span></span></code></pre></div><p>Run this command directly on the machine, either through SSH or a local terminal session.</p>
+<h3 id="what-do-these-flags-do">What Do These Flags Do?
+</h3><ul>
+<li><code>--node-ip</code> — forces a specific IP address and therefore a specific network interface.</li>
+<li><code>--advertise-address</code> — makes the API server reachable from the LAN.</li>
+<li><code>--disable traefik</code> — k3s ships with Traefik as its default ingress controller, but this cluster will use NGINX later.</li>
+<li><code>--write-kubeconfig-mode 644</code> — creates the kubeconfig file with world-readable permissions.</li>
+</ul>
+<p>That&rsquo;s it.</p>
+<p>Really.</p>
+<p>After installation, verify that everything is running correctly:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>sudo systemctl status k3s
+</span></span></code></pre></div><p>More importantly:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>kubectl get nodes
+</span></span></code></pre></div><p>should produce something similar to:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>iridium Ready control-plane
+</span></span></code></pre></div><p>An even better command is:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>kubectl get nodes -w
+</span></span></code></pre></div><p>The <code>-w</code> option continuously watches for changes.</p>
+<p>This is useful because a node that repeatedly transitions between <code>Ready</code> and some other state usually indicates an incomplete kernel configuration.</p>
+<p>The most common culprits are missing <code>overlay</code> or <code>br_netfilter</code> modules.</p>
+<p>If everything looks healthy, retrieve the cluster configuration:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>cat /etc/rancher/k3s/k3s.yaml
+</span></span></code></pre></div><p>Copy it to your workstation.</p>
+<p>You may store it as:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>~/.kube/config
+</span></span></code></pre></div><p>or keep multiple cluster configurations separately.</p>
+<p>For Bash:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>export KUBECONFIG<span style="color:#f92672">=</span>~/.kube/my-cluster-config
+</span></span></code></pre></div><p>For Fish:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-fish" data-lang="fish"><span style="display:flex;"><span><span style="color:#66d9ef">set</span> <span style="color:#a6e22e">-x</span> KUBECONFIG ~/.kube/my-cluster-config
+</span></span></code></pre></div><p>Before using the file, edit the server address:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#f92672">apiVersion</span>: <span style="color:#ae81ff">v1</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">clusters</span>:
+</span></span><span style="display:flex;"><span>- <span style="color:#f92672">cluster</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">certificate-authority-data</span>: <span style="color:#ae81ff">...</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">server</span>: <span style="color:#ae81ff">https://127.0.0.1:6443</span>
+</span></span></code></pre></div><p>Replace:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>127.0.0.1
+</span></span></code></pre></div><p>with:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>10.10.10.24
+</span></span></code></pre></div><p>You should now be able to run:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>kubectl get nodes
+</span></span></code></pre></div><p>directly from your workstation and obtain the same results.</p>
+<h2 id="joining-worker-nodes">Joining Worker Nodes
+</h2><p>The node registration token can be found on the control-plane node:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>sudo cat /var/lib/rancher/k3s/server/node-token
+</span></span></code></pre></div><p>Use it on each worker node:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>curl -sfL https://get.k3s.io | <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span>K3S_URL<span style="color:#f92672">=</span>https://10.10.10.24:6443 <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span>K3S_TOKEN<span style="color:#f92672">=</span><span style="color:#e6db74">&#39;YOUR_TOKEN_HERE&#39;</span> <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span>sh -s - agent <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --node-name vanadium <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --node-ip 10.10.10.21
+</span></span></code></pre></div><p>This example joins <code>vanadium</code>.</p>
+<p>Remember to adjust both the node name and IP address accordingly.</p>
+<p>Run the command directly on the target machine.</p>
+<p>Once all nodes have joined, verify the cluster:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>kubectl get nodes -o wide
+</span></span></code></pre></div><p>Every node should eventually report:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>Ready
+</span></span></code></pre></div><p>Simple?</p>
+<p>Simple.</p>
+<p>A little time-consuming, perhaps, but there are no lengthy computations involved.</p>
+<p>Only now is it safe to reach for your favorite book.</p>

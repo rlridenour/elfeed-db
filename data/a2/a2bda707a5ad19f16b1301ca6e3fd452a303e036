@@ -1,0 +1,207 @@
+<h1 id="why-do-we-need-a-registry">Why Do We Need a Registry?
+</h1><p>Sooner or later, every Kubernetes cluster starts running applications that were built locally.</p>
+<p>At first, using Docker Hub seems perfectly reasonable.</p>
+<p>Then the first custom application appears.</p>
+<p>Then another.</p>
+<p>Eventually every deployment references images that exist only on your workstation.</p>
+<p>Clearly, this is not a sustainable solution.</p>
+<p>A private container registry solves this problem by providing a permanent home for your own images. Since the home lab already has plenty of storage available, hosting the registry locally is both the simplest and the fastest option.</p>
+<h1 id="persistentvolume-and-persistentvolumeclaim">PersistentVolume and PersistentVolumeClaim
+</h1><p>One of the original design goals of Kubernetes was that Pods should be ephemeral.</p>
+<p>Applications come and go.</p>
+<p>Containers are recreated.</p>
+<p>Nodes may disappear.</p>
+<p>Unfortunately, databases tend to have rather strong opinions about losing their contents.</p>
+<p>To bridge the gap between ephemeral workloads and persistent storage, Kubernetes introduced two API objects:</p>
+<ul>
+<li><strong>PersistentVolume (PV)</strong></li>
+<li><strong>PersistentVolumeClaim (PVC)</strong></li>
+</ul>
+<h2 id="persistentvolume">PersistentVolume
+</h2><p>A <strong>PersistentVolume</strong> represents an actual storage resource available inside the cluster.</p>
+<p>Unlike Pods, a PersistentVolume exists independently of any application using it. Deleting a Pod does not automatically remove the underlying storage.</p>
+<p>Think of it as the physical disk—or, more precisely, a piece of storage that Kubernetes knows how to manage.</p>
+<h2 id="persistentvolumeclaim">PersistentVolumeClaim
+</h2><p>A <strong>PersistentVolumeClaim</strong> is exactly what its name suggests: a request for storage.</p>
+<p>Rather than asking for a specific disk, an application simply requests:</p>
+<ul>
+<li>a certain amount of space,</li>
+<li>an access mode,</li>
+<li>and, optionally, a storage class.</li>
+</ul>
+<p>The Pod never mounts a PersistentVolume directly. Instead, it references a PVC and lets Kubernetes handle the rest.</p>
+<h2 id="binding">Binding
+</h2><p>Whenever a PersistentVolumeClaim is created, Kubernetes searches for a suitable PersistentVolume that satisfies the requested parameters.</p>
+<p>If one is found, the claim becomes permanently bound to that volume.</p>
+<p>From the application&rsquo;s point of view, none of this complexity exists.</p>
+<p>The Pod simply mounts the PVC as a directory inside the container.</p>
+<h2 id="access-modes">Access Modes
+</h2><p>Access modes describe <strong>how Kubernetes nodes are allowed to mount a volume</strong>.</p>
+<p>Four access modes currently exist:</p>
+<ul>
+<li>
+<p><strong>ReadWriteOnce (RWO)</strong> — the volume may be mounted for reading and writing by only <strong>one node</strong> at a time. Multiple Pods may still use it, provided they all run on that node.</p>
+</li>
+<li>
+<p><strong>ReadWriteMany (RWX)</strong> — the volume may be mounted simultaneously by multiple nodes.</p>
+</li>
+<li>
+<p><strong>ReadOnlyMany (ROX)</strong> — multiple nodes may mount the volume, but only for reading.</p>
+</li>
+<li>
+<p><strong>ReadWriteOncePod (RWOP)</strong> — introduced more recently, this mode guarantees that exactly one Pod in the entire cluster has read-write access to the volume.</p>
+</li>
+</ul>
+
+ <blockquote>
+ <p><strong>Note:</strong> the underlying storage backend must actually support the requested access mode. Kubernetes cannot magically turn a local SSD into a distributed filesystem.</p>
+
+ </blockquote>
+<h1 id="where-should-the-data-live">Where Should the Data Live?
+</h1><p>By default, <strong>k3s</strong> ships with the <strong>Local Path Provisioner</strong>, which stores dynamically created PersistentVolumes under:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>/var/lib/rancher/k3s/storage
+</span></span></code></pre></div><p>Personally, I prefer keeping persistent application data somewhere more obvious, such as:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>/srv/storage
+</span></span></code></pre></div><p>To do that, create the directory on every node:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>sudo mkdir -p /srv/storage
+</span></span><span style="display:flex;"><span>sudo chmod <span style="color:#ae81ff">777</span> /srv/storage
+</span></span></code></pre></div><p>The permissions are intentionally generous. This is a home lab, not Fort Knox.</p>
+<p>Next, edit the <code>local-path-config</code> ConfigMap:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>kubectl -n kube-system edit configmap local-path-config
+</span></span></code></pre></div><p>The interesting part looks like this:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#f92672">apiVersion</span>: <span style="color:#ae81ff">v1</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">data</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">config.json</span>: |-<span style="color:#e6db74">
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> {
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> &#34;nodePathMap&#34;:[
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> {
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> &#34;node&#34;:&#34;DEFAULT_PATH_FOR_NON_LISTED_NODES&#34;,
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> &#34;paths&#34;:[&#34;/var/lib/rancher/k3s/storage&#34;]
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> }
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> ]
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> }</span>
+</span></span></code></pre></div><p>Simply replace:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-json" data-lang="json"><span style="display:flex;"><span><span style="color:#e6db74">&#34;paths&#34;</span><span style="color:#960050;background-color:#1e0010">:</span>[<span style="color:#e6db74">&#34;/var/lib/rancher/k3s/storage&#34;</span>]
+</span></span></code></pre></div><p>with:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-json" data-lang="json"><span style="display:flex;"><span><span style="color:#e6db74">&#34;paths&#34;</span><span style="color:#960050;background-color:#1e0010">:</span>[<span style="color:#e6db74">&#34;/srv/storage&#34;</span>]
+</span></span></code></pre></div><p>Newly created PersistentVolumes will now live there instead.</p>
+<h1 id="deploying-the-registry">Deploying the Registry
+</h1><p>The registry will be available as:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>registry.lab.local
+</span></span></code></pre></div><p>Since there is no local DNS server yet, every machine—including your workstation—should receive the following <code>/etc/hosts</code> entry:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>10.10.10.24 registry.lab.local
+</span></span></code></pre></div><p>The registry should preferably run on the most capable machine in the cluster.</p>
+<p>In my case, that is <code>iridium</code>.</p>
+<p>Assign it an appropriate label:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>kubectl label node iridium registry<span style="color:#f92672">=</span>true
+</span></span></code></pre></div><p>The Deployment manifest below uses that label via a <code>nodeSelector</code>.</p>
+<p>At first glance, a registry seems like a simple application.</p>
+<p>Then you remember it needs persistent storage.</p>
+<p>And a Service.</p>
+<p>And an Ingress.</p>
+<p>And perhaps its own namespace.</p>
+<p>And a ConfigMap.</p>
+<p>So, in the end, it turns out to require exactly six Kubernetes objects:</p>
+<ul>
+<li>Namespace</li>
+<li>PersistentVolumeClaim</li>
+<li>ConfigMap</li>
+<li>Deployment</li>
+<li>Service</li>
+<li>Ingress</li>
+</ul>
+<p>Their complete definitions are shown below.</p>
+<p><em>(YAML manifest unchanged.)</em></p>
+<p>Save everything as:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>registry.yaml
+</span></span></code></pre></div><p>and deploy it using:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>kubectl apply -f registry.yaml
+</span></span></code></pre></div><h2 id="interesting-bits">Interesting Bits
+</h2><p>The PVC requests persistent storage:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#f92672">accessModes</span>:
+</span></span><span style="display:flex;"><span> - <span style="color:#ae81ff">ReadWriteOnce</span>
+</span></span></code></pre></div><p>The registry is pinned to the node labelled earlier:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#f92672">nodeSelector</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">registry</span>: <span style="color:#e6db74">&#34;true&#34;</span>
+</span></span></code></pre></div><p>The ingress disables request size limits:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#f92672">nginx.ingress.kubernetes.io/proxy-body-size</span>: <span style="color:#e6db74">&#34;0&#34;</span>
+</span></span></code></pre></div><p>Without this annotation, pushing sufficiently large images eventually results in sadness, disappointment, and extensive arm waving.</p>
+<p>The registry configuration itself is stored in a ConfigMap rather than a long list of environment variables.</p>
+<p>Since the registry already expects a YAML configuration file, using a ConfigMap keeps the deployment considerably cleaner.</p>
+
+ <blockquote>
+ <p>This setup stores all registry data on the local filesystem of a single node. That is perfectly adequate for a home lab. Production environments usually rely on distributed storage instead.</p>
+
+ </blockquote>
+<h1 id="running-without-tls">Running Without TLS
+</h1><p>If the registry temporarily runs over plain HTTP, Docker must be told to trust it.</p>
+<p>Create:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>/etc/docker/daemon.json
+</span></span></code></pre></div><p>containing:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-json" data-lang="json"><span style="display:flex;"><span>{
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">&#34;insecure-registries&#34;</span>: [<span style="color:#e6db74">&#34;registry.lab.local&#34;</span>]
+</span></span><span style="display:flex;"><span>}
+</span></span></code></pre></div><p>Likewise, every k3s node should receive:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>/etc/rancher/k3s/registries.yaml
+</span></span></code></pre></div><p>containing:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#f92672">mirrors</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;registry.lab.local&#34;</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">endpoint</span>:
+</span></span><span style="display:flex;"><span> - <span style="color:#e6db74">&#34;http://registry.lab.local&#34;</span>
+</span></span></code></pre></div><p>Finally, restart k3s:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>sudo systemctl restart k3s <span style="color:#f92672">||</span> sudo systemctl restart k3s-agent
+</span></span></code></pre></div><p>Don&rsquo;t forget to update the ConfigMap as well if you&rsquo;re switching from HTTPS to HTTP.</p>
+<h1 id="verification">Verification
+</h1><p>The usual suspects come first:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>kubectl get pods -n registry
+</span></span><span style="display:flex;"><span>kubectl get pvc -n registry
+</span></span><span style="display:flex;"><span>kubectl get ingress -n registry
+</span></span><span style="display:flex;"><span>kubectl get svc -n registry
+</span></span><span style="display:flex;"><span>kubectl describe ingress registry -n registry
+</span></span><span style="display:flex;"><span>kubectl get configmap -n registry
+</span></span></code></pre></div><p>If the PVC reports:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>STATUS: Bound
+</span></span></code></pre></div><p>everything is proceeding nicely:</p>
+<ul>
+<li>the PersistentVolume exists,</li>
+<li>the claim has been bound,</li>
+<li>the Pod is successfully using it.</li>
+</ul>
+<h1 id="smoke-test">Smoke Test
+</h1><p>Let&rsquo;s put the registry to work.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>docker pull php:8.4.22-zts-trixie
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>docker tag php:8.4.22-zts-trixie <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> registry.lab.local/php:8.4.22
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>docker push registry.lab.local/php:8.4.22
+</span></span></code></pre></div><p>To make sure the image really came from the registry rather than your local cache, remove it first:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>docker image rm registry.lab.local/php:8.4.22
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>docker pull registry.lab.local/php:8.4.22
+</span></span></code></pre></div><p>Finally, query the registry directly:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>curl https://registry.lab.local/v2/php/tags/list
+</span></span></code></pre></div><p>which should return:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-json" data-lang="json"><span style="display:flex;"><span>{<span style="color:#f92672">&#34;name&#34;</span>:<span style="color:#e6db74">&#34;php&#34;</span>,<span style="color:#f92672">&#34;tags&#34;</span>:[<span style="color:#e6db74">&#34;8.4.22&#34;</span>]}
+</span></span></code></pre></div><p>Or list every repository:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>curl -s https://registry.lab.local/v2/_catalog | jq
+</span></span></code></pre></div><p>Congratulations.</p>
+<p>Your registry is officially alive.</p>
+<h1 id="registry-ui">Registry UI
+</h1><p>A registry works perfectly well without a graphical interface.</p>
+<p>Humans, however, tend to appreciate one.</p>
+<p>The excellent <strong>Docker Registry UI</strong> provides browsing, searching, and deleting images from a web browser.</p>
+<p>As before, add:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>10.10.10.24 registry-ui.lab.local
+</span></span></code></pre></div><p>to every <code>/etc/hosts</code>.</p>
+<p>Deploy the accompanying Deployment, Service, and Ingress manifests (shown below), save them as:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>registry-ui.yaml
+</span></span></code></pre></div><p>and apply them:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>kubectl apply -f registry-ui.yaml
+</span></span></code></pre></div><p>The interface is intentionally simple.</p>
+<p>It won&rsquo;t win any design awards, but it makes exploring your registry significantly more pleasant than remembering API endpoints.</p>
+<h1 id="wrapping-up">Wrapping Up
+</h1><p>At this point, the cluster has become largely self-sufficient.</p>
+<p>Applications can now be built locally, pushed into the private registry, and deployed without relying on Docker Hub.</p>
+<p>It may not look particularly impressive yet, but from now on every new service added to the cluster can remain entirely within the home lab.</p>
+<p>Which, after all, was the idea from the very beginning.</p>

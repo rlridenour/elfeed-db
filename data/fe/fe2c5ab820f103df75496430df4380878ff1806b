@@ -1,0 +1,396 @@
+
+ <blockquote>
+ <p><strong>Warning:</strong> working with Jenkins requires a lot of determination. It is also wise to prepare a bucket in advance — for blood, sweat, tears, and all the failed pipelines.</p>
+<p>There. I warned you.</p>
+
+ </blockquote>
+<h1 id="why-jenkins">Why Jenkins?
+</h1><p>Jenkins has accumulated enough myths and urban legends to deserve several dedicated episodes of a good television show about mysterious phenomena and conspiracy theories.</p>
+<p>For now, let us focus on a few practical facts:</p>
+<ul>
+<li>Jenkins is a true Swiss Army knife in the CI/CD world.</li>
+<li>Jenkins is worth knowing, because it may be lurking just around the corner in the organization you are about to join.</li>
+<li>Jenkins is easy to run both locally and centrally.</li>
+<li>Thanks to its many plugins, Jenkins can probably be used for almost anything.</li>
+<li>You do not have to spend your life clicking around the UI. Jenkins Pipelines do their job.</li>
+<li>It is worth getting familiar with Jenkins if only to form your own opinion about what you actually need from a CI/CD ecosystem.</li>
+</ul>
+<h1 id="a-pinch-of-history">A pinch of history
+</h1><p>Jenkins originally started as a tool for building Java code, wrapped in a convenient web service available to everyone.</p>
+<p>At first it was called <strong>Hudson</strong>, and perhaps it would still be called that today, but Sun Microsystems — where Hudson was created — was acquired by the large and not particularly cuddly company known for large and not particularly agile databases.</p>
+<p>Then came a dispute over the name and project ownership. A fork appeared, someone proposed a new name, and off it went.</p>
+<p>If this reminds you of MariaDB, congratulations: your pattern recognition module is working correctly.</p>
+<h1 id="jenkins-in-a-kubernetes-cluster">Jenkins in a Kubernetes cluster
+</h1><p>We will use Jenkins not only to build containers, but also to build regular applications and run ordinary tasks using purpose-built containers.</p>
+<h2 id="requirements">Requirements
+</h2><p>Jenkins stores data on disk, so we will need a PersistentVolumeClaim.</p>
+<p>From the cluster&rsquo;s point of view, the main Jenkins server will run as a StatefulSet. An Ingress controller will provide HTTP(S) access through the address <code>jenkins.lab.local</code>.</p>
+<p>As usual in this lab, add the following line to <code>/etc/hosts</code> on every machine that needs to access Jenkins, including your workstation:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>10.10.10.24 jenkins.lab.local
+</span></span></code></pre></div><h2 id="the-image">The image
+</h2><p>You can use an existing Jenkins image, for example the latest LTS image.</p>
+<p>I do not recommend doing that here.</p>
+<p>The bucket for blood, sweat and tears would need to be emptied far too often, with very little benefit. It is better to commit a custom image yourself — or in pairs, because at some point the basement nerds need someone to hold the light bulb.</p>
+<h2 id="dockerfile">Dockerfile
+</h2><p>The <code>Dockerfile</code> looks like this:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-dockerfile" data-lang="dockerfile"><span style="display:flex;"><span><span style="color:#66d9ef">FROM</span> <span style="color:#e6db74">jenkins/jenkins:lts-jdk21</span> <span style="color:#66d9ef">AS</span> <span style="color:#e6db74">jenkins-tools</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">FROM</span> <span style="color:#e6db74">eclipse-temurin:21-jre-jammy</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">ARG</span> JENKINS_VERSION<span style="color:#f92672">=</span><span style="color:#ae81ff">2</span>.555.3<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">USER</span> <span style="color:#e6db74">root</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">RUN</span> apt-get update <span style="color:#f92672">&amp;&amp;</span> apt-get install -y --no-install-recommends <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> curl <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> git <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> openssh-client <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> ca-certificates <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> tini <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> fontconfig <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> jq <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> unzip <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> zip <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> <span style="color:#f92672">&amp;&amp;</span> rm -rf /var/lib/apt/lists/*<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">RUN</span> useradd -m -d /var/jenkins_home -u <span style="color:#ae81ff">1000</span> jenkins<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">RUN</span> mkdir -p /usr/share/jenkins /var/jenkins_home /usr/share/jenkins/ref/plugins<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">RUN</span> curl -fsSL <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -o /usr/share/jenkins/jenkins.war <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;https://get.jenkins.io/war-stable/</span><span style="color:#e6db74">${</span>JENKINS_VERSION<span style="color:#e6db74">}</span><span style="color:#e6db74">/jenkins.war&#34;</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">COPY</span> --from<span style="color:#f92672">=</span>jenkins-tools /usr/bin/jenkins-plugin-cli /usr/bin/jenkins-plugin-cli<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">COPY</span> --from<span style="color:#f92672">=</span>jenkins-tools /opt/jenkins-plugin-manager.jar /opt/jenkins-plugin-manager.jar<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">COPY</span> plugins.txt /tmp/plugins.txt<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">RUN</span> JENKINS_WAR<span style="color:#f92672">=</span>/usr/share/jenkins/jenkins.war <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> JENKINS_HOME<span style="color:#f92672">=</span>/usr/share/jenkins/ref <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> jenkins-plugin-cli <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --war /usr/share/jenkins/jenkins.war <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --plugin-file /tmp/plugins.txt<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">RUN</span> chown -R jenkins:jenkins /usr/share/jenkins /var/jenkins_home<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">USER</span> <span style="color:#e6db74">jenkins</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">ENV</span> JENKINS_HOME<span style="color:#f92672">=</span>/var/jenkins_home<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">VOLUME</span> <span style="color:#e6db74">/var/jenkins_home</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">EXPOSE</span> <span style="color:#e6db74">8080</span> <span style="color:#ae81ff">50000</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">ENTRYPOINT</span> [<span style="color:#e6db74">&#34;/usr/bin/tini&#34;</span>, <span style="color:#e6db74">&#34;--&#34;</span>]<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">CMD</span> [<span style="color:#e6db74">&#34;java&#34;</span>, <span style="color:#e6db74">&#34;-Djenkins.install.runSetupWizard=false&#34;</span>, <span style="color:#e6db74">&#34;-jar&#34;</span>, <span style="color:#e6db74">&#34;/usr/share/jenkins/jenkins.war&#34;</span>, <span style="color:#e6db74">&#34;--httpPort=8080&#34;</span>]<span style="color:#960050;background-color:#1e0010">
+</span></span></span></code></pre></div><p>You can put plugins in <code>plugins.txt</code> and install them directly into the image.</p>
+<p>You can also install them later, because Jenkins will have persistent storage. Whether this is a convenience or the beginning of a future archaeology project depends on your level of optimism.</p>
+<h1 id="building-the-image">Building the image
+</h1><p>The image is built for the <code>arm64</code> architecture:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>docker buildx build <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --platform linux/arm64 <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -t registry.lab.local/jenkins-lab:0.0.1 <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --push .
+</span></span></code></pre></div><p>The most likely result at this point is something like this:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>&gt; [stage-1 2/11] RUN apt-get update &amp;&amp; apt-get install -y --no-install-recommends curl git openssh-client ca-certificates tini fontconfig jq unzip zip &amp;&amp; rm -rf /var/lib/apt/lists/*:
+</span></span><span style="display:flex;"><span>0.126 exec /bin/sh: exec format error
+</span></span></code></pre></div><p>Which means we need to help Docker understand how to run <code>arm64</code> binaries:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>docker run --privileged --rm tonistiigi/binfmt --install arm64
+</span></span></code></pre></div><p>A successful installation should produce something like this:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>Installing: arm64 OK
+</span></span><span style="display:flex;"><span>{
+</span></span><span style="display:flex;"><span> &#34;supported&#34;: [
+</span></span><span style="display:flex;"><span> &#34;linux/amd64&#34;,
+</span></span><span style="display:flex;"><span> &#34;linux/amd64/v2&#34;,
+</span></span><span style="display:flex;"><span> &#34;linux/amd64/v3&#34;,
+</span></span><span style="display:flex;"><span> &#34;linux/arm64&#34;,
+</span></span><span style="display:flex;"><span> &#34;linux/386&#34;
+</span></span><span style="display:flex;"><span> ],
+</span></span><span style="display:flex;"><span> &#34;emulators&#34;: [
+</span></span><span style="display:flex;"><span> &#34;python3.14&#34;,
+</span></span><span style="display:flex;"><span> &#34;qemu-aarch64&#34;
+</span></span><span style="display:flex;"><span> ]
+</span></span><span style="display:flex;"><span>}
+</span></span></code></pre></div><p>Now we can build the image again:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>docker buildx build <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --platform linux/arm64 <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -t registry.lab.local/jenkins-lab:0.0.1 <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --push .
+</span></span></code></pre></div><h1 id="cluster-objects">Cluster objects
+</h1><p>For Jenkins to work properly, we need a few Kubernetes objects.</p>
+<h2 id="namespace">Namespace
+</h2><p>The simplest way to create the namespace is:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>kubectl create namespace jenkins
+</span></span></code></pre></div><p>If you keep your configuration under version control — and you should, because future you has enough problems already — use a manifest instead:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span>---
+</span></span><span style="display:flex;"><span><span style="color:#f92672">apiVersion</span>: <span style="color:#ae81ff">v1</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">kind</span>: <span style="color:#ae81ff">Namespace</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">metadata</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">name</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span></code></pre></div><h2 id="persistentvolumeclaim">PersistentVolumeClaim
+</h2><p>The PVC definition looks like this:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#f92672">apiVersion</span>: <span style="color:#ae81ff">v1</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">kind</span>: <span style="color:#ae81ff">PersistentVolumeClaim</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">metadata</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">name</span>: <span style="color:#ae81ff">jenkins-home</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">namespace</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">spec</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">accessModes</span>:
+</span></span><span style="display:flex;"><span> - <span style="color:#ae81ff">ReadWriteOnce</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">resources</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">requests</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">storage</span>: <span style="color:#ae81ff">20Gi</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">storageClassName</span>: <span style="color:#ae81ff">local-path</span>
+</span></span></code></pre></div><h2 id="serviceaccount-and-role">ServiceAccount and Role
+</h2><p>Jenkins needs permission to create and manage agent Pods in its namespace.</p>
+<p>The following definitions are enough for this lab:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#f92672">apiVersion</span>: <span style="color:#ae81ff">v1</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">kind</span>: <span style="color:#ae81ff">ServiceAccount</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">metadata</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">name</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">namespace</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span>---
+</span></span><span style="display:flex;"><span><span style="color:#f92672">apiVersion</span>: <span style="color:#ae81ff">rbac.authorization.k8s.io/v1</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">kind</span>: <span style="color:#ae81ff">Role</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">metadata</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">name</span>: <span style="color:#ae81ff">jenkins-agent-manager</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">namespace</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">rules</span>:
+</span></span><span style="display:flex;"><span> - <span style="color:#f92672">apiGroups</span>: [<span style="color:#e6db74">&#34;&#34;</span>]
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">resources</span>: [<span style="color:#e6db74">&#34;pods&#34;</span>, <span style="color:#e6db74">&#34;pods/exec&#34;</span>, <span style="color:#e6db74">&#34;pods/log&#34;</span>, <span style="color:#e6db74">&#34;persistentvolumeclaims&#34;</span>]
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">verbs</span>: [<span style="color:#e6db74">&#34;get&#34;</span>, <span style="color:#e6db74">&#34;list&#34;</span>, <span style="color:#e6db74">&#34;watch&#34;</span>, <span style="color:#e6db74">&#34;create&#34;</span>, <span style="color:#e6db74">&#34;delete&#34;</span>, <span style="color:#e6db74">&#34;patch&#34;</span>, <span style="color:#e6db74">&#34;update&#34;</span>]
+</span></span><span style="display:flex;"><span> - <span style="color:#f92672">apiGroups</span>: [<span style="color:#e6db74">&#34;&#34;</span>]
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">resources</span>: [<span style="color:#e6db74">&#34;secrets&#34;</span>, <span style="color:#e6db74">&#34;configmaps&#34;</span>]
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">verbs</span>: [<span style="color:#e6db74">&#34;get&#34;</span>, <span style="color:#e6db74">&#34;list&#34;</span>, <span style="color:#e6db74">&#34;watch&#34;</span>]
+</span></span><span style="display:flex;"><span> - <span style="color:#f92672">apiGroups</span>: [<span style="color:#e6db74">&#34;&#34;</span>]
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">resources</span>: [<span style="color:#e6db74">&#34;events&#34;</span>]
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">verbs</span>: [<span style="color:#e6db74">&#34;get&#34;</span>, <span style="color:#e6db74">&#34;list&#34;</span>, <span style="color:#e6db74">&#34;watch&#34;</span>]
+</span></span><span style="display:flex;"><span>---
+</span></span><span style="display:flex;"><span><span style="color:#f92672">apiVersion</span>: <span style="color:#ae81ff">rbac.authorization.k8s.io/v1</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">kind</span>: <span style="color:#ae81ff">RoleBinding</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">metadata</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">name</span>: <span style="color:#ae81ff">jenkins-agent-manager</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">namespace</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">subjects</span>:
+</span></span><span style="display:flex;"><span> - <span style="color:#f92672">kind</span>: <span style="color:#ae81ff">ServiceAccount</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">name</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">namespace</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">roleRef</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">kind</span>: <span style="color:#ae81ff">Role</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">name</span>: <span style="color:#ae81ff">jenkins-agent-manager</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">apiGroup</span>: <span style="color:#ae81ff">rbac.authorization.k8s.io</span>
+</span></span></code></pre></div><h2 id="service-and-ingress">Service and Ingress
+</h2><p>Now we need a Service and an Ingress:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#f92672">apiVersion</span>: <span style="color:#ae81ff">v1</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">kind</span>: <span style="color:#ae81ff">Service</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">metadata</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">name</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">namespace</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">spec</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">selector</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">app</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">ports</span>:
+</span></span><span style="display:flex;"><span> - <span style="color:#f92672">name</span>: <span style="color:#ae81ff">http</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">port</span>: <span style="color:#ae81ff">8080</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">targetPort</span>: <span style="color:#ae81ff">http</span>
+</span></span><span style="display:flex;"><span> - <span style="color:#f92672">name</span>: <span style="color:#ae81ff">agent</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">port</span>: <span style="color:#ae81ff">50000</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">targetPort</span>: <span style="color:#ae81ff">agent</span>
+</span></span><span style="display:flex;"><span>---
+</span></span><span style="display:flex;"><span><span style="color:#f92672">apiVersion</span>: <span style="color:#ae81ff">networking.k8s.io/v1</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">kind</span>: <span style="color:#ae81ff">Ingress</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">metadata</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">name</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">namespace</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">spec</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">ingressClassName</span>: <span style="color:#ae81ff">nginx</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">rules</span>:
+</span></span><span style="display:flex;"><span> - <span style="color:#f92672">host</span>: <span style="color:#ae81ff">jenkins.lab.local</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">http</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">paths</span>:
+</span></span><span style="display:flex;"><span> - <span style="color:#f92672">path</span>: <span style="color:#ae81ff">/</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">pathType</span>: <span style="color:#ae81ff">Prefix</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">backend</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">service</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">name</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">port</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">name</span>: <span style="color:#ae81ff">http</span>
+</span></span></code></pre></div><h2 id="statefulset">StatefulSet
+</h2><p>Finally, the StatefulSet:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#f92672">apiVersion</span>: <span style="color:#ae81ff">apps/v1</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">kind</span>: <span style="color:#ae81ff">StatefulSet</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">metadata</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">name</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">namespace</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">spec</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">serviceName</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">replicas</span>: <span style="color:#ae81ff">1</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">selector</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">matchLabels</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">app</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">template</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">metadata</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">labels</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">app</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">spec</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">serviceAccountName</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">nodeSelector</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">przeznaczenie</span>: <span style="color:#ae81ff">ci-cd</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">volumes</span>:
+</span></span><span style="display:flex;"><span> - <span style="color:#f92672">name</span>: <span style="color:#ae81ff">jenkins-home</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">persistentVolumeClaim</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">claimName</span>: <span style="color:#ae81ff">jenkins-home</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">containers</span>:
+</span></span><span style="display:flex;"><span> - <span style="color:#f92672">name</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">image</span>: <span style="color:#ae81ff">registry.lab.local/jenkins-lab:0.0.1</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">imagePullPolicy</span>: <span style="color:#ae81ff">Always</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">ports</span>:
+</span></span><span style="display:flex;"><span> - <span style="color:#f92672">name</span>: <span style="color:#ae81ff">http</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">containerPort</span>: <span style="color:#ae81ff">8080</span>
+</span></span><span style="display:flex;"><span> - <span style="color:#f92672">name</span>: <span style="color:#ae81ff">agent</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">containerPort</span>: <span style="color:#ae81ff">50000</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">env</span>:
+</span></span><span style="display:flex;"><span> - <span style="color:#f92672">name</span>: <span style="color:#ae81ff">JENKINS_HOME</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">value</span>: <span style="color:#ae81ff">/var/jenkins_home</span>
+</span></span><span style="display:flex;"><span> - <span style="color:#f92672">name</span>: <span style="color:#ae81ff">JAVA_OPTS</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">value</span>: <span style="color:#e6db74">&#34;-Djenkins.install.runSetupWizard=false&#34;</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">volumeMounts</span>:
+</span></span><span style="display:flex;"><span> - <span style="color:#f92672">name</span>: <span style="color:#ae81ff">jenkins-home</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">mountPath</span>: <span style="color:#ae81ff">/var/jenkins_home</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">startupProbe</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">httpGet</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">path</span>: <span style="color:#ae81ff">/login</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">port</span>: <span style="color:#ae81ff">http</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">periodSeconds</span>: <span style="color:#ae81ff">10</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">failureThreshold</span>: <span style="color:#ae81ff">60</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">readinessProbe</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">httpGet</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">path</span>: <span style="color:#ae81ff">/login</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">port</span>: <span style="color:#ae81ff">http</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">periodSeconds</span>: <span style="color:#ae81ff">10</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">failureThreshold</span>: <span style="color:#ae81ff">12</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">livenessProbe</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">httpGet</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">path</span>: <span style="color:#ae81ff">/login</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">port</span>: <span style="color:#ae81ff">http</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">periodSeconds</span>: <span style="color:#ae81ff">30</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">failureThreshold</span>: <span style="color:#ae81ff">10</span>
+</span></span></code></pre></div>
+ <blockquote>
+ <p>Save all of the above definitions as YAML files and apply them with <code>kubectl</code>.</p>
+
+ </blockquote>
+<h1 id="first-start">First start
+</h1><p>Jenkins should start and greet us by asking for the initial token.</p>
+<p>That token can be found in the depths of its home directory on the PVC. After that, it is the usual Jenkins ritual: administrator account, password, pending plugins, and all the other traditional rites of passage.</p>
+<p>A freshly started Jenkins is a strange creature.</p>
+<p>On one hand, it can be armed to the teeth with plugins. On the other hand, it is as naked as a jaybird. It does not have any build tools installed — but that is fine. We do not really need them.</p>
+<p>The actual work will be done by purpose-built containers, created only when needed.</p>
+<h1 id="configuring-the-kubernetes-cloud">Configuring the Kubernetes cloud
+</h1><p>This is where the Jenkins <strong>Cloud</strong> configuration comes in.</p>
+<p>Configure it like this:</p>
+<ul>
+<li><strong>Manage Jenkins</strong> → <strong>Clouds</strong> → <strong>Add a new cloud</strong> → <strong>Kubernetes</strong></li>
+<li><strong>Name:</strong> <code>kubernetes</code>, or any other name you prefer</li>
+<li><strong>Kubernetes URL:</strong> <code>https://kubernetes.default.svc</code></li>
+<li><strong>Kubernetes namespace:</strong> <code>jenkins</code></li>
+<li>Enable <strong>WebSocket</strong></li>
+<li><strong>Jenkins URL:</strong> <code>http://jenkins.jenkins.svc.cluster.local:8080</code></li>
+</ul>
+<p>Save the configuration.</p>
+<p>Now all that remains is to create a few useful images, wire them into Jenkins pipelines, and then use them, use them, and use them some more.</p>
+<h1 id="base-builder">Base builder
+</h1><p>The first image will be&hellip; a base image for building other, better base images.</p>
+<p>What does that mean?</p>
+<p>The plan is for Jenkins to build many different applications, and also run jobs that may not build anything at all, but still need containers with specific tools inside.</p>
+<p>There are two ways to approach this problem:</p>
+<ul>
+<li>create one large image with every possible tool inside,</li>
+<li>create many small, specialized images and use each one only when needed.</li>
+</ul>
+<p>The second approach is easier to maintain.</p>
+<p>The <code>Dockerfile</code> for the <strong>base builder</strong> looks roughly like this:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-dockerfile" data-lang="dockerfile"><span style="display:flex;"><span><span style="color:#66d9ef">FROM</span> <span style="color:#e6db74">debian:bookworm-slim</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">RUN</span> apt-get update <span style="color:#f92672">&amp;&amp;</span> apt-get install -y --no-install-recommends <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> ca-certificates <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> curl <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> wget <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> git <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> openssh-client <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> bash <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> make <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> jq <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> yq <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> tar <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> gzip <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> xz-utils <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> unzip <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> zip <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> rsync <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> file <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> procps <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> iputils-ping <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> dnsutils <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> <span style="color:#f92672">&amp;&amp;</span> rm -rf /var/lib/apt/lists/*<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">RUN</span> useradd -m -u <span style="color:#ae81ff">1000</span> builder<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">USER</span> <span style="color:#e6db74">builder</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">WORKDIR</span> <span style="color:#e6db74">/workspace</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">CMD</span> [<span style="color:#e6db74">&#34;sleep&#34;</span>, <span style="color:#e6db74">&#34;infinity&#34;</span>]<span style="color:#960050;background-color:#1e0010">
+</span></span></span></code></pre></div><p>Build it like this:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>docker buildx build <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --platform linux/arm64 <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -t registry.lab.local/base-builder:0.1 <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --push .
+</span></span></code></pre></div><h1 id="kaniko-builder">Kaniko builder
+</h1><p>The second image will contain <strong>kaniko</strong>, mainly for building container images.</p>
+
+ <blockquote>
+ <p><strong>Note:</strong> this is a lab setup. Kaniko works well enough for our purposes here, but before using it in production, check the current state of the project and consider alternatives such as Buildah or Podman. The CI/CD ecosystem moves quickly, usually while pretending it is doing so in a controlled manner.</p>
+
+ </blockquote>
+<p>Yes, kaniko is simpler to use than Docker in this setup. It does not require root privileges and it does not need a Docker daemon.</p>
+<p>The <code>Dockerfile</code> can look like this:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-dockerfile" data-lang="dockerfile"><span style="display:flex;"><span><span style="color:#66d9ef">FROM</span> <span style="color:#e6db74">gcr.io/kaniko-project/executor:latest</span> <span style="color:#66d9ef">AS</span> <span style="color:#e6db74">kaniko</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">FROM</span> <span style="color:#e6db74">alpine:3.21</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">RUN</span> apk add --no-cache <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> ca-certificates <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> bash <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> coreutils <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> curl <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> git<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">COPY</span> --from<span style="color:#f92672">=</span>kaniko /kaniko /kaniko<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">ENV</span> PATH<span style="color:#f92672">=</span><span style="color:#e6db74">&#34;/kaniko:</span><span style="color:#e6db74">${</span>PATH<span style="color:#e6db74">}</span><span style="color:#e6db74">&#34;</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">WORKDIR</span> <span style="color:#e6db74">/workspace</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">CMD</span> [<span style="color:#e6db74">&#34;sleep&#34;</span>, <span style="color:#e6db74">&#34;infinity&#34;</span>]<span style="color:#960050;background-color:#1e0010">
+</span></span></span></code></pre></div><p>Build it like this:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>docker buildx build <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --platform linux/arm64 <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -t registry.lab.local/kaniko-builder:0.1 <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --push .
+</span></span></code></pre></div><p>These two images need to be built manually.</p>
+<p>All the other ones will be created later by Jenkins itself.</p>
+<p>If you managed to get here in one piece, that is already quite good. In the next episode, we will learn how to make actual use of our newly assembled toys.</p>

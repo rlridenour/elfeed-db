@@ -1,0 +1,461 @@
+<h1 id="once-again-why-all-these-containers">Once again: why all these containers?
+</h1><p>The Kubernetes approach — short-lived, disposable things — works beautifully for Jenkins and similar CI/CD systems.</p>
+<p>Here is a list of tasks to execute in a place described by a specification, not by a physical location. Whether that place existed five minutes ago or will disappear five minutes from now does not matter all that much.</p>
+<p>Look at how the approach to running CI/CD jobs has evolved over the last twenty years:</p>
+<ul>
+<li>run the job in a blocking shell script,</li>
+<li>run the job directly on the Jenkins master,</li>
+<li>run the job on a dedicated Jenkins node,</li>
+<li>run the job on one of several dedicated Jenkins nodes.</li>
+</ul>
+<p>And now?</p>
+<ul>
+<li>run the job inside an ephemeral Pod, created just before the work starts and removed when the work is done.</li>
+</ul>
+<p>Hard not to admire that, is it?</p>
+<p>And there is more to admire. Each container can provide a different set of tools. Instead of installing everything manually on physical machines, you can point Jenkins at a ready-made image, built by someone else — and if you do not like that one, you can use another.</p>
+<p>All right, that is enough admiration for now.</p>
+<h1 id="what-do-we-already-have">What do we already have?
+</h1><p>Quite a lot:</p>
+<ul>
+<li><strong>Jenkins</strong> running under Kubernetes,</li>
+<li>a working <strong>container registry</strong>,</li>
+<li>a <strong>PVC</strong> for Jenkins data,</li>
+<li>a <strong>Kubernetes cloud</strong> definition in Jenkins,</li>
+<li>two already built <strong>images</strong> that we are about to use.</li>
+</ul>
+<h1 id="what-else-do-we-need">What else do we need?
+</h1><p>Eventually, Jenkins will run jobs such as:</p>
+<ul>
+<li>building Python applications,</li>
+<li>building Go applications,</li>
+<li>building Hugo sites.</li>
+</ul>
+<p>So we need three images.</p>
+<h1 id="python-builder">Python builder
+</h1><p>The Python image can be built from the following <code>Dockerfile</code>:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-dockerfile" data-lang="dockerfile"><span style="display:flex;"><span><span style="color:#66d9ef">FROM</span> <span style="color:#e6db74">registry.lab.local/base-builder:0.1</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">USER</span> <span style="color:#e6db74">root</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">RUN</span> apt-get update <span style="color:#f92672">&amp;&amp;</span> apt-get install -y --no-install-recommends <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> python3 <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> python3-pip <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> python3-venv <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> python3-build <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> <span style="color:#f92672">&amp;&amp;</span> rm -rf /var/lib/apt/lists/*<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">RUN</span> python3 -m pip install --break-system-packages <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> build <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> twine <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> wheel <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> setuptools <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> pytest <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> ruff<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">USER</span> <span style="color:#e6db74">builder</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">WORKDIR</span> <span style="color:#e6db74">/workspace</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">CMD</span> [<span style="color:#e6db74">&#34;sleep&#34;</span>, <span style="color:#e6db74">&#34;infinity&#34;</span>]<span style="color:#960050;background-color:#1e0010">
+</span></span></span></code></pre></div><p>Wait a moment. Do not reach for <code>docker build</code> yet.</p>
+<p>Actually, do not reach for it at all.</p>
+<p>Put this <code>Dockerfile</code> into a source repository, preferably in a dedicated subdirectory. Later it will be much easier to tell what kind of creatures are being produced from it.</p>
+
+ <blockquote>
+ <p>We are about to enable a tiny bit of magic. If you are not ready, perhaps take a short walk.</p>
+<p>Jenkins can wait. That is, after all, usually its main job.</p>
+
+ </blockquote>
+<p>Create a <code>Jenkinsfile</code> with the following contents:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-groovy" data-lang="groovy"><span style="display:flex;"><span>pipeline <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> agent <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> kubernetes <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> yaml <span style="color:#e6db74">&#39;&#39;&#39;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">apiVersion: v1
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">kind: Pod
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">spec:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> hostAliases:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - ip: &#34;10.10.10.24&#34;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> hostnames:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - &#34;registry.lab.local&#34;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> containers:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - name: base
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> image: registry.lab.local/base-builder:0.1
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> command: [&#34;sleep&#34;]
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> args: [&#34;infinity&#34;]
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - name: kaniko
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> image: registry.lab.local/kaniko-builder:latest
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> command: [&#34;sleep&#34;]
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> args: [&#34;infinity&#34;]
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> volumeMounts:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - name: docker-config
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> mountPath: /kaniko/.docker
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> volumes:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - name: docker-config
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> configMap:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> name: kaniko-docker-config
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">&#39;&#39;&#39;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> environment <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> IMAGE_NAME <span style="color:#f92672">=</span> <span style="color:#e6db74">&#39;registry.lab.local/python-builder&#39;</span>
+</span></span><span style="display:flex;"><span> IMAGE_TAG <span style="color:#f92672">=</span> <span style="color:#e6db74">&#39;3.11.1&#39;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> stages <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> stage<span style="color:#f92672">(</span><span style="color:#e6db74">&#39;Prepare&#39;</span><span style="color:#f92672">)</span> <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> steps <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> container<span style="color:#f92672">(</span><span style="color:#e6db74">&#39;base&#39;</span><span style="color:#f92672">)</span> <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> script <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> env<span style="color:#f92672">.</span><span style="color:#a6e22e">GIT_SHA</span> <span style="color:#f92672">=</span> sh<span style="color:#f92672">(</span>
+</span></span><span style="display:flex;"><span> script: <span style="color:#e6db74">&#39;git rev-parse --short HEAD&#39;</span><span style="color:#f92672">,</span>
+</span></span><span style="display:flex;"><span> returnStdout: <span style="color:#66d9ef">true</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">).</span><span style="color:#a6e22e">trim</span><span style="color:#f92672">()</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> currentBuild<span style="color:#f92672">.</span><span style="color:#a6e22e">displayName</span> <span style="color:#f92672">=</span> <span style="color:#e6db74">&#34;#${env.BUILD_NUMBER} python-3&#34;</span>
+</span></span><span style="display:flex;"><span> currentBuild<span style="color:#f92672">.</span><span style="color:#a6e22e">description</span> <span style="color:#f92672">=</span> <span style="color:#e6db74">&#34;python-builder:3, commit ${env.GIT_SHA}&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> sh <span style="color:#e6db74">&#39;&#39;&#39;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> echo &#34;IMAGE=${IMAGE_NAME}:${IMAGE_TAG}&#34;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> ls -la
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> &#39;&#39;&#39;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> stage<span style="color:#f92672">(</span><span style="color:#e6db74">&#39;Build and push image&#39;</span><span style="color:#f92672">)</span> <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> steps <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> container<span style="color:#f92672">(</span><span style="color:#e6db74">&#39;kaniko&#39;</span><span style="color:#f92672">)</span> <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> sh <span style="color:#e6db74">&#39;&#39;&#39;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> /kaniko/executor \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --context &#34;${WORKSPACE}&#34; \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --dockerfile &#34;${WORKSPACE}/python-builder/Dockerfile&#34; \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --destination &#34;${IMAGE_NAME}:${IMAGE_TAG}&#34; \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --insecure \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --skip-tls-verify \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --insecure-registry registry.lab.local
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> &#39;&#39;&#39;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> post <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> success <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> echo <span style="color:#e6db74">&#34;Built and pushed ${IMAGE_NAME}:${IMAGE_TAG}&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">}</span>
+</span></span></code></pre></div><p>Commit it to the same repository, in the same subdirectory as the <code>Dockerfile</code>.</p>
+<p>The cluster needs one additional <strong>ConfigMap</strong>:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#f92672">apiVersion</span>: <span style="color:#ae81ff">v1</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">kind</span>: <span style="color:#ae81ff">ConfigMap</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">metadata</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">name</span>: <span style="color:#ae81ff">kaniko-docker-config</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">namespace</span>: <span style="color:#ae81ff">jenkins</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">data</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">config.json</span>: |<span style="color:#e6db74">
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> {
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> &#34;auths&#34;: {}
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> }</span>
+</span></span></code></pre></div><p>The <code>Jenkinsfile</code> refers to this ConfigMap in the <code>agent</code> section.</p>
+<p>Now create a new <strong>Multibranch Pipeline</strong> job. Give it a sensible name, for example <code>python-builder</code>, and configure it:</p>
+<ul>
+<li>enter the repository URL,</li>
+<li>if credentials are required, select them, or add them first,</li>
+<li>under <strong>Build configuration</strong> → <strong>Mode</strong>, make sure <strong>by Jenkinsfile</strong> is selected,</li>
+<li>in <strong>Script Path</strong>, enter the path to the file, for example <code>python-builder/Jenkinsfile</code>.</li>
+</ul>
+<p>Save the job and wait a moment.</p>
+<p>Jenkins will start scanning branches in your repository, looking for the specified <code>Jenkinsfile</code> in each of them. If it finds one, it will try to run the job for that branch.</p>
+<p>Once the <strong>Stage View</strong> starts rendering, you can observe what is happening in the <code>jenkins</code> namespace:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>kubectl get pods -n jenkins -w
+</span></span></code></pre></div><p>A new Pod will appear, do its job, and leave, as in the example below:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>NAME READY STATUS RESTARTS AGE
+</span></span><span style="display:flex;"><span>jenkins-0 1/1 Running 12 (57m ago) 19d
+</span></span><span style="display:flex;"><span>python-builder-main-1-30xvv-l1cp7-vcw9m 0/3 Pending 0 0s
+</span></span><span style="display:flex;"><span>python-builder-main-1-30xvv-l1cp7-vcw9m 0/3 ContainerCreating 0 0s
+</span></span><span style="display:flex;"><span>python-builder-main-1-30xvv-l1cp7-vcw9m 3/3 Running 0 1s
+</span></span><span style="display:flex;"><span>python-builder-main-1-30xvv-l1cp7-vcw9m 3/3 Terminating 0 63s
+</span></span><span style="display:flex;"><span>python-builder-main-1-30xvv-l1cp7-vcw9m 0/3 Error 0 93s
+</span></span></code></pre></div><p>The job completed successfully and the <code>python-builder</code> image landed in the registry.</p>
+<p>You can verify that either through <code>registry-ui</code> or directly:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>curl http://registry.lab.local/v2/python-builder/tags/list
+</span></span></code></pre></div><p>The response should look like this:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-json" data-lang="json"><span style="display:flex;"><span>{<span style="color:#f92672">&#34;name&#34;</span>:<span style="color:#e6db74">&#34;python-builder&#34;</span>,<span style="color:#f92672">&#34;tags&#34;</span>:[<span style="color:#e6db74">&#34;3.11.1&#34;</span>]}
+</span></span></code></pre></div><p>The image is now ready to use.</p>
+<h1 id="what-just-happened">What just happened?
+</h1><p>The contents of the <code>Jenkinsfile</code> definitely deserve an explanation, so let us start from the beginning.</p>
+<h2 id="agent"><code>agent</code>
+</h2><p>The <code>agent</code> section is without a doubt the most interesting part of this file.</p>
+<p>Besides the type name, <code>kubernetes</code>, it contains a full Kubernetes Pod definition. In the specification we can see that:</p>
+<ul>
+<li>
+<p><code>hostAliases</code> are used, because we do not have proper DNS here and still need to smuggle the registry address into the Pod,</p>
+</li>
+<li>
+<p>all important containers are listed:</p>
+<ul>
+<li><code>base</code>, which provides Git and basic shell tools,</li>
+<li><code>kaniko</code>, which provides&hellip; well, kaniko.</li>
+</ul>
+</li>
+</ul>
+<p>Keeping the names consistent is important.</p>
+<p>If you name the containers something like <code>the_one_with_git</code> and <code>the_one_with_kaniko</code>, you will have to use exactly those names later in the actual pipeline steps:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-groovy" data-lang="groovy"><span style="display:flex;"><span>stages <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> stage<span style="color:#f92672">(</span><span style="color:#e6db74">&#39;Prepare&#39;</span><span style="color:#f92672">)</span> <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> steps <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> container<span style="color:#f92672">(</span><span style="color:#e6db74">&#39;the_one_with_git&#39;</span><span style="color:#f92672">)</span> <span style="color:#f92672">{</span>
+</span></span></code></pre></div><p>In short: Jenkins creates an agent described in the <code>agent</code> section, and pipeline steps are executed inside specific containers from that Pod — the ones that provide the required tools.</p>
+<p>This is the important part.</p>
+<p>We are not installing build tools inside the main Jenkins server. The server only orchestrates work. The tools live in disposable containers, created only for the job that needs them.</p>
+<p>That keeps the Jenkins controller cleaner, makes builds easier to reproduce, and avoids the traditional CI server problem where one machine slowly turns into a museum of forgotten compilers, package managers, SDKs, symlinks and emotional damage.</p>
+<h2 id="kaniko"><code>kaniko</code>
+</h2><p>Remember that <code>kaniko</code> is not Docker.</p>
+<p>Its job is simply to build a container image and push it to a registry.</p>
+<p>The important parameters are:</p>
+<ul>
+<li><code>--context</code> — the working directory, usually the job workspace,</li>
+<li><code>--dockerfile</code> — the location of the <code>Dockerfile</code>, in this case inside a subdirectory,</li>
+<li><code>--destination</code> — the registry location, image name and tag to push after the build.</li>
+</ul>
+<p>Simple? Simple.</p>
+<p>&ldquo;But wait!&rdquo; you might shout. &ldquo;What about that mysterious <code>kaniko-docker-config</code> ConfigMap?&rdquo;</p>
+<p>Here it is.</p>
+<p><code>kaniko</code> likes to look inside <code>/kaniko/.docker</code>, mainly for a <code>config.json</code> file containing credentials, if they are required.</p>
+<p>Our registry does not require authentication, but we still mount a ConfigMap there and provide an empty <code>auths</code> object:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-json" data-lang="json"><span style="display:flex;"><span>{
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">&#34;auths&#34;</span>: {}
+</span></span><span style="display:flex;"><span>}
+</span></span></code></pre></div><p>This allows kaniko to try pushing the image anonymously right away.</p>
+<h1 id="go-builder">Go builder
+</h1><p>Not enough examples? Fine. Let us create a <code>go-builder</code>.</p>
+<p>The <code>Dockerfile</code> could look like this:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-dockerfile" data-lang="dockerfile"><span style="display:flex;"><span><span style="color:#66d9ef">FROM</span> <span style="color:#e6db74">golang:1.26-bookworm</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">RUN</span> apt-get update <span style="color:#f92672">&amp;&amp;</span> apt-get install -y --no-install-recommends <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> git <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> openssh-client <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> ca-certificates <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> curl <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> wget <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> jq <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> make <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> rsync <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> <span style="color:#f92672">&amp;&amp;</span> rm -rf /var/lib/apt/lists/*<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">RUN</span> update-ca-certificates<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">USER</span> <span style="color:#e6db74">root</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">WORKDIR</span> <span style="color:#e6db74">/workspace</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">RUN</span> go version<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">CMD</span> [<span style="color:#e6db74">&#34;sleep&#34;</span>, <span style="color:#e6db74">&#34;infinity&#34;</span>]<span style="color:#960050;background-color:#1e0010">
+</span></span></span></code></pre></div><p>And the <code>Jenkinsfile</code> could look like this:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-groovy" data-lang="groovy"><span style="display:flex;"><span>pipeline <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> agent <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> kubernetes <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> yaml <span style="color:#e6db74">&#39;&#39;&#39;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">apiVersion: v1
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">kind: Pod
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">spec:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> hostAliases:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - ip: &#34;10.10.10.24&#34;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> hostnames:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - &#34;registry.lab.local&#34;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> containers:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - name: base
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> image: registry.lab.local/base-builder:0.1
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> command: [&#34;sleep&#34;]
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> args: [&#34;infinity&#34;]
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - name: kaniko
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> image: registry.lab.local/kaniko-builder:latest
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> command: [&#34;sleep&#34;]
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> args: [&#34;infinity&#34;]
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> volumeMounts:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - name: docker-config
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> mountPath: /kaniko/.docker
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> volumes:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - name: docker-config
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> configMap:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> name: kaniko-docker-config
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">&#39;&#39;&#39;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> environment <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> IMAGE_NAME <span style="color:#f92672">=</span> <span style="color:#e6db74">&#39;registry.lab.local/go-builder&#39;</span>
+</span></span><span style="display:flex;"><span> IMAGE_TAG <span style="color:#f92672">=</span> <span style="color:#e6db74">&#39;1.26.1&#39;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> stages <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> stage<span style="color:#f92672">(</span><span style="color:#e6db74">&#39;Prepare&#39;</span><span style="color:#f92672">)</span> <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> steps <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> container<span style="color:#f92672">(</span><span style="color:#e6db74">&#39;base&#39;</span><span style="color:#f92672">)</span> <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> script <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> env<span style="color:#f92672">.</span><span style="color:#a6e22e">GIT_SHA</span> <span style="color:#f92672">=</span> sh<span style="color:#f92672">(</span>
+</span></span><span style="display:flex;"><span> script: <span style="color:#e6db74">&#39;git rev-parse --short HEAD&#39;</span><span style="color:#f92672">,</span>
+</span></span><span style="display:flex;"><span> returnStdout: <span style="color:#66d9ef">true</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">).</span><span style="color:#a6e22e">trim</span><span style="color:#f92672">()</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> currentBuild<span style="color:#f92672">.</span><span style="color:#a6e22e">displayName</span> <span style="color:#f92672">=</span> <span style="color:#e6db74">&#34;#${env.BUILD_NUMBER} go-${env.IMAGE_TAG}&#34;</span>
+</span></span><span style="display:flex;"><span> currentBuild<span style="color:#f92672">.</span><span style="color:#a6e22e">description</span> <span style="color:#f92672">=</span> <span style="color:#e6db74">&#34;go-builder:${env.IMAGE_TAG}, commit ${env.GIT_SHA}&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> sh <span style="color:#e6db74">&#39;&#39;&#39;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> echo &#34;GO_VERSION=${IMAGE_TAG}&#34;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> echo &#34;IMAGE=${IMAGE_NAME}:${IMAGE_TAG}&#34;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> ls -la
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> &#39;&#39;&#39;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> stage<span style="color:#f92672">(</span><span style="color:#e6db74">&#39;Build and push image&#39;</span><span style="color:#f92672">)</span> <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> steps <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> container<span style="color:#f92672">(</span><span style="color:#e6db74">&#39;kaniko&#39;</span><span style="color:#f92672">)</span> <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> sh <span style="color:#e6db74">&#39;&#39;&#39;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> /kaniko/executor \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --context &#34;${WORKSPACE}&#34; \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --dockerfile &#34;${WORKSPACE}/go-builder/Dockerfile&#34; \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --destination &#34;${IMAGE_NAME}:${IMAGE_TAG}&#34; \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --insecure \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --skip-tls-verify \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --insecure-registry registry.lab.local
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> &#39;&#39;&#39;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> post <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> success <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> echo <span style="color:#e6db74">&#34;Built and pushed ${IMAGE_NAME}:${IMAGE_TAG}&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">}</span>
+</span></span></code></pre></div><p>Yes, you do not need to rub your eyes in disbelief.</p>
+<p>This <code>Jenkinsfile</code> looks almost identical to the previous one. The agent definition is the same, the <code>kaniko</code> invocation is the same, and the base image usage is the same. In practice, only names, version numbers and file paths change.</p>
+<p>Simple? Simple.</p>
+<h1 id="example-use-case">Example use case
+</h1><p>If you have a Go application lying around, you can use a <code>Jenkinsfile</code> like this one.</p>
+<p>In this example, the test application is called <code>rme</code>:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-groovy" data-lang="groovy"><span style="display:flex;"><span>pipeline <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> agent <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> kubernetes <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> yaml <span style="color:#e6db74">&#39;&#39;&#39;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">apiVersion: v1
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">kind: Pod
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">spec:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> hostAliases:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - ip: &#34;10.10.10.24&#34;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> hostnames:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - &#34;registry.lab.local&#34;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> containers:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - name: rme-go-builder
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> image: registry.lab.local/go-builder:1.26.1
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> command: [&#34;sleep&#34;]
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> args: [&#34;infinity&#34;]
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - name: rme-kaniko
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> image: registry.lab.local/kaniko-builder:latest
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> command: [&#34;sleep&#34;]
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> args: [&#34;infinity&#34;]
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> volumeMounts:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - name: docker-config
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> mountPath: /kaniko/.docker
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> volumes:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> - name: docker-config
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> configMap:
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> name: kaniko-docker-config
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">&#39;&#39;&#39;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> environment <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> IMAGE_NAME <span style="color:#f92672">=</span> <span style="color:#e6db74">&#39;registry.lab.local/rme&#39;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> stages <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> stage<span style="color:#f92672">(</span><span style="color:#e6db74">&#39;Prepare&#39;</span><span style="color:#f92672">)</span> <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> steps <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> container<span style="color:#f92672">(</span><span style="color:#e6db74">&#39;rme-go-builder&#39;</span><span style="color:#f92672">)</span> <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> script <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> env<span style="color:#f92672">.</span><span style="color:#a6e22e">VERSION</span> <span style="color:#f92672">=</span> env<span style="color:#f92672">.</span><span style="color:#a6e22e">GIT_COMMIT</span><span style="color:#f92672">.</span><span style="color:#a6e22e">take</span><span style="color:#f92672">(</span><span style="color:#ae81ff">7</span><span style="color:#f92672">)</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> currentBuild<span style="color:#f92672">.</span><span style="color:#a6e22e">displayName</span> <span style="color:#f92672">=</span> <span style="color:#e6db74">&#34;#${env.BUILD_NUMBER} ${env.VERSION}&#34;</span>
+</span></span><span style="display:flex;"><span> currentBuild<span style="color:#f92672">.</span><span style="color:#a6e22e">description</span> <span style="color:#f92672">=</span> <span style="color:#e6db74">&#34;${env.IMAGE_NAME}:${env.VERSION}&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> stage<span style="color:#f92672">(</span><span style="color:#e6db74">&#39;Build binary&#39;</span><span style="color:#f92672">)</span> <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> steps <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> container<span style="color:#f92672">(</span><span style="color:#e6db74">&#39;rme-go-builder&#39;</span><span style="color:#f92672">)</span> <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> sh <span style="color:#e6db74">&#39;&#39;&#39;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> git config --global --add safe.directory &#34;$WORKSPACE&#34;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> CGO_ENABLED=0 GOOS=linux go build -o rme .
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> &#39;&#39;&#39;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span> stage<span style="color:#f92672">(</span><span style="color:#e6db74">&#39;Build and push image&#39;</span><span style="color:#f92672">)</span> <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> steps <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> container<span style="color:#f92672">(</span><span style="color:#e6db74">&#39;rme-kaniko&#39;</span><span style="color:#f92672">)</span> <span style="color:#f92672">{</span>
+</span></span><span style="display:flex;"><span> sh <span style="color:#e6db74">&#39;&#39;&#39;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> /kaniko/executor \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --context &#34;${WORKSPACE}&#34; \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --dockerfile &#34;${WORKSPACE}/Dockerfile&#34; \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --destination &#34;${IMAGE_NAME}:${VERSION}&#34; \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --destination &#34;${IMAGE_NAME}:latest&#34; \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --insecure \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --skip-tls-verify \
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> --insecure-registry registry.lab.local
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74"> &#39;&#39;&#39;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">}</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">}</span>
+</span></span></code></pre></div><p>The application <code>Dockerfile</code> can be very small:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-dockerfile" data-lang="dockerfile"><span style="display:flex;"><span><span style="color:#66d9ef">FROM</span> <span style="color:#e6db74">scratch</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">COPY</span> rme /rme<span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">EXPOSE</span> <span style="color:#e6db74">9101</span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#960050;background-color:#1e0010">
+</span></span></span><span style="display:flex;"><span><span style="color:#66d9ef">ENTRYPOINT</span> [<span style="color:#e6db74">&#34;/rme&#34;</span>]<span style="color:#960050;background-color:#1e0010">
+</span></span></span></code></pre></div><p>This is a more realistic example.</p>
+<p>It uses a dedicated builder image, <code>go-builder</code>, to compile the Go application, and <code>kaniko</code> only for building and pushing the final container image.</p>
+<p>A few details are worth noticing, because the devil usually lives exactly there:</p>
+<ul>
+<li>container names matter, because they are later used in <code>container(...)</code> blocks,</li>
+<li>the second <code>--destination</code> in the <code>kaniko</code> invocation:</li>
+</ul>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>--destination <span style="color:#e6db74">&#34;</span><span style="color:#e6db74">${</span>IMAGE_NAME<span style="color:#e6db74">}</span><span style="color:#e6db74">:latest&#34;</span> <span style="color:#ae81ff">\
+</span></span></span></code></pre></div><p>is intentional.</p>
+<p>The <code>latest</code> tag will not magically appear in our registry by itself. If we want the most recently pushed image to also be available as <code>latest</code>, we need to tag and push it that way.</p>
+<h1 id="summary-and-notes">Summary and notes
+</h1><p>As you can see, there is less and less that we strictly <strong>must</strong> do inside the cluster, and more and more that we <strong>can</strong> do in a controlled and repeatable way.</p>
+<p>Versioned configuration, job history, artifact history, example applications, builds running inside containers — quite a lot is happening here.</p>
+<p>Why use a <strong>Multibranch Pipeline</strong>?</p>
+<p>Good question, but the answers are fairly obvious:</p>
+<ul>
+<li>we do not have to clone the repository manually or hard-code credentials in the <code>Jenkinsfile</code>,</li>
+<li>test branches do not require separate Jenkins jobs,</li>
+<li>Jenkins detects new branches automatically,</li>
+<li>deleted branches can disappear from Jenkins automatically as well,</li>
+<li>each branch can have its own version of the <code>Jenkinsfile</code>,</li>
+<li>pull requests are handled in a much cleaner way.</li>
+</ul>
+<hr>
+<p>And now a suspicious thought appears.</p>
+<p>What if we put all those YAML files under version control and let some clever mechanism take care of them automatically, instead of calling <code>kubectl</code> by hand every few minutes?</p>
+<p>Could such a thing exist?</p>
+<p>Who knows.</p>

@@ -1,0 +1,185 @@
+<h1 id="k3s-ingress">k3s: Ingress
+</h1><p>What exactly is an Ingress?</p>
+<p>In the Kubernetes ecosystem, an <strong>Ingress</strong> is an API object that manages external access to applications running inside a cluster. It acts as an intelligent HTTP and HTTPS router, eliminating the need to create a separate load balancer for every service.</p>
+<h2 id="how-does-ingress-work">How Does Ingress Work?
+</h2><p>Traditional service exposure methods, such as <code>NodePort</code> or <code>LoadBalancer</code>, typically require assigning an external IP address to each service. This quickly becomes tedious and difficult to manage as the cluster grows.</p>
+<p>Ingress centralizes external access and operates at Layer 7 (the application layer) of the OSI model:</p>
+<ul>
+<li><strong>Single entry point</strong> — only one public IP address needs to be exposed to the outside world.</li>
+<li><strong>Rule-based routing</strong> — traffic is forwarded to the appropriate service based on the requested URL path (for example, <code>my.domain/something</code>) or hostname (for example, <code>something.my.domain</code>).</li>
+<li><strong>SSL/TLS termination</strong> — HTTPS certificates can be handled centrally, removing that responsibility from individual applications.</li>
+</ul>
+<h2 id="ingress-vs-ingress-controller">Ingress vs. Ingress Controller
+</h2><p>This distinction is important.</p>
+<p>An Ingress object itself is merely a collection of routing rules.</p>
+<p>For those rules to have any effect, the cluster must run an <strong>Ingress Controller</strong> — a reverse proxy responsible for processing incoming traffic and applying the rules defined in Ingress manifests.</p>
+<p>Popular examples include:</p>
+<ul>
+<li>NGINX Ingress Controller</li>
+<li>Traefik</li>
+<li>HAProxy Ingress</li>
+</ul>
+<p>This guide uses the <strong>NGINX Ingress Controller</strong>.</p>
+<h1 id="domain-names">Domain Names
+</h1><p>Since the cluster will eventually host various web applications, it makes sense to identify services by DNS names rather than IP addresses.</p>
+<p>The examples below use:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>.lab.local
+</span></span></code></pre></div><p>as the local domain.</p>
+<p>This allows services to be accessed using names such as:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>grafana.lab.local
+</span></span><span style="display:flex;"><span>argocd.lab.local
+</span></span><span style="display:flex;"><span>whoami.lab.local
+</span></span></code></pre></div><p>which is considerably more pleasant than remembering port numbers.</p>
+<h1 id="certificates">Certificates
+</h1><p>Sooner or later, running everything without TLS becomes annoying.</p>
+<p>For a home lab environment, generating your own Certificate Authority and issuing certificates locally is perfectly acceptable.</p>
+<h2 id="root-certificate-authority">Root Certificate Authority
+</h2><p>Create a dedicated CA:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>mkdir -p certs
+</span></span><span style="display:flex;"><span>cd certs
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>openssl genrsa -out lab-ca.key <span style="color:#ae81ff">4096</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>openssl req -x509 -new -nodes <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -key lab-ca.key <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -sha256 <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -days <span style="color:#ae81ff">3650</span> <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -out lab-ca.crt <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -subj <span style="color:#e6db74">&#34;/CN=Lab Local CA&#34;</span>
+</span></span></code></pre></div><h2 id="wildcard-certificate">Wildcard Certificate
+</h2><p>A wildcard certificate can secure every host under:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>*.lab.local
+</span></span></code></pre></div><p>Create the configuration file <code>lab-local.cnf</code>:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>[req]
+</span></span><span style="display:flex;"><span>default_bits = 2048
+</span></span><span style="display:flex;"><span>prompt = no
+</span></span><span style="display:flex;"><span>default_md = sha256
+</span></span><span style="display:flex;"><span>distinguished_name = dn
+</span></span><span style="display:flex;"><span>req_extensions = req_ext
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>[dn]
+</span></span><span style="display:flex;"><span>CN = *.lab.local
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>[req_ext]
+</span></span><span style="display:flex;"><span>subjectAltName = @alt_names
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>[alt_names]
+</span></span><span style="display:flex;"><span>DNS.1 = *.lab.local
+</span></span><span style="display:flex;"><span>DNS.2 = lab.local
+</span></span></code></pre></div><p>Generate the key, request, and certificate:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>openssl genrsa -out lab-local.key <span style="color:#ae81ff">2048</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>openssl req -new <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -key lab-local.key <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -out lab-local.csr <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -config lab-local.cnf
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>openssl x509 -req <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -in lab-local.csr <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -CA lab-ca.crt <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -CAkey lab-ca.key <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -CAcreateserial <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -out lab-local.crt <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -days <span style="color:#ae81ff">825</span> <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -sha256 <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -extensions req_ext <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> -extfile lab-local.cnf
+</span></span></code></pre></div><h1 id="namespace-for-the-ingress-controller">Namespace for the Ingress Controller
+</h1><p>The ingress controller will live in its own namespace.</p>
+<p>Create <code>ingress-namespace.yaml</code>:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#f92672">apiVersion</span>: <span style="color:#ae81ff">v1</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">kind</span>: <span style="color:#ae81ff">Namespace</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">metadata</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">name</span>: <span style="color:#ae81ff">ingress-nginx</span>
+</span></span></code></pre></div><p>Apply it:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>kubectl apply -f ingress-namespace.yaml
+</span></span></code></pre></div><h1 id="tls-secret">TLS Secret
+</h1><p>The certificate must be stored inside Kubernetes as a TLS secret:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>kubectl -n ingress-nginx create secret tls lab-local-tls <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --cert<span style="color:#f92672">=</span>lab-local.crt <span style="color:#ae81ff">\
+</span></span></span><span style="display:flex;"><span> --key<span style="color:#f92672">=</span>lab-local.key
+</span></span></code></pre></div><p>The secret is named:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>lab-local-tls
+</span></span></code></pre></div><p>and can be referenced as:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>ingress-nginx/lab-local-tls
+</span></span></code></pre></div><p>throughout the cluster configuration.</p>
+<h1 id="installing-the-ca-certificate-on-your-workstation">Installing the CA Certificate on Your Workstation
+</h1><p>The root CA must also be trusted by your workstation:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>sudo cp lab-ca.crt /usr/local/share/ca-certificates/lab-ca.crt
+</span></span><span style="display:flex;"><span>sudo update-ca-certificates
+</span></span></code></pre></div><p>Firefox users should additionally import the CA certificate manually through the browser settings.</p>
+<h1 id="deploying-the-ingress-controller">Deploying the Ingress Controller
+</h1><p>A complete ingress controller deployment requires several Kubernetes resources:</p>
+<ul>
+<li>ServiceAccount</li>
+<li>IngressClass</li>
+<li>ConfigMap</li>
+<li>ClusterRole</li>
+<li>ClusterRoleBinding</li>
+<li>Deployment</li>
+</ul>
+<p>The container image used in this setup is:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>registry.k8s.io/ingress-nginx/controller:v1.14.0
+</span></span></code></pre></div><p>which provides the familiar NGINX reverse proxy and load balancer functionality.</p>
+<p>The deployment manifest is shown below.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#75715e"># ingress.yaml</span>
+</span></span><span style="display:flex;"><span><span style="color:#75715e"># (manifest unchanged from the original article)</span>
+</span></span></code></pre></div><h2 id="noteworthy-configuration">Noteworthy Configuration
+</h2><p>The ingress controller is pinned to the control-plane node:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#f92672">nodeSelector</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">kubernetes.io/hostname</span>: <span style="color:#ae81ff">iridium</span>
+</span></span></code></pre></div><p>This is perfectly acceptable for a small home lab.</p>
+<p>The controller also uses the wildcard certificate by default:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span>--<span style="color:#ae81ff">default-ssl-certificate=ingress-nginx/lab-local-tls</span>
+</span></span></code></pre></div><p>which means every ingress can immediately benefit from TLS.</p>
+<h1 id="verifying-the-installation">Verifying the Installation
+</h1><p>Start with the usual checks:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>kubectl get pods -n ingress-nginx -o wide
+</span></span><span style="display:flex;"><span>kubectl get rs -n ingress-nginx -o wide
+</span></span></code></pre></div><p>Next, add a test host entry:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>10.10.10.24 test.lab.local
+</span></span></code></pre></div><p>to your workstation&rsquo;s <code>/etc/hosts</code>.</p>
+<p>Then run:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>curl http://test.lab.local
+</span></span></code></pre></div><p>Expected result:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-html" data-lang="html"><span style="display:flex;"><span>&lt;<span style="color:#f92672">html</span>&gt;
+</span></span><span style="display:flex;"><span>&lt;<span style="color:#f92672">head</span>&gt;&lt;<span style="color:#f92672">title</span>&gt;404 Not Found&lt;/<span style="color:#f92672">title</span>&gt;&lt;/<span style="color:#f92672">head</span>&gt;
+</span></span><span style="display:flex;"><span>&lt;<span style="color:#f92672">body</span>&gt;
+</span></span><span style="display:flex;"><span>&lt;<span style="color:#f92672">center</span>&gt;&lt;<span style="color:#f92672">h1</span>&gt;404 Not Found&lt;/<span style="color:#f92672">h1</span>&gt;&lt;/<span style="color:#f92672">center</span>&gt;
+</span></span><span style="display:flex;"><span>&lt;<span style="color:#f92672">hr</span>&gt;&lt;<span style="color:#f92672">center</span>&gt;nginx&lt;/<span style="color:#f92672">center</span>&gt;
+</span></span><span style="display:flex;"><span>&lt;/<span style="color:#f92672">body</span>&gt;
+</span></span><span style="display:flex;"><span>&lt;/<span style="color:#f92672">html</span>&gt;
+</span></span></code></pre></div><p>Surprisingly, this is good news.</p>
+<p>The DNS lookup works.</p>
+<p>The ingress controller works.</p>
+<p>NGINX works.</p>
+<p>There simply isn&rsquo;t any application behind the hostname yet.</p>
+<p>The infrastructure is doing exactly what it should.</p>
+<h2 id="tls-verification">TLS Verification
+</h2><p>Next, test HTTPS:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>curl -v https://test.lab.local
+</span></span></code></pre></div><p>The interesting part is not the final HTTP response, but the TLS negotiation itself.</p>
+<p>Look for output similar to:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>SSL connection using TLSv1.3
+</span></span><span style="display:flex;"><span>...
+</span></span><span style="display:flex;"><span>subject: CN=*.lab.local
+</span></span><span style="display:flex;"><span>...
+</span></span><span style="display:flex;"><span>issuer: CN=Lab Local CA
+</span></span><span style="display:flex;"><span>...
+</span></span><span style="display:flex;"><span>subjectAltName: &#34;test.lab.local&#34; matches cert&#39;s &#34;*.lab.local&#34;
+</span></span><span style="display:flex;"><span>...
+</span></span><span style="display:flex;"><span>SSL certificate verified via OpenSSL
+</span></span></code></pre></div><p>If these messages appear, the certificate chain is functioning correctly and the wildcard certificate is being served as expected.</p>
+<p>Finally, open the URL in Firefox and confirm that the browser displays the expected lock icon and certificate information.</p>
+<h1 id="conclusion">Conclusion
+</h1><p>At this point:</p>
+<ul>
+<li>DNS works,</li>
+<li>the ingress controller is running,</li>
+<li>TLS works,</li>
+<li>wildcard certificates work,</li>
+<li>external traffic reaches the cluster.</li>
+</ul>
+<p>No actual applications are exposed yet, but the foundation is now in place.</p>
+<p>The cluster is finally ready to host something more interesting than infrastructure components.</p>
+<p>Which, as every Kubernetes administrator eventually discovers, is usually the easy part.</p>

@@ -1,0 +1,130 @@
+<p>Continuation of the post <a class="link" href="https://dev.iostream.pl/posts/2026-06-15" >Hardware and Software (I)</a></p>
+<h1 id="odroid-m2">Odroid M2
+</h1><p>The <code>Odroid M2</code> deserves a dedicated article, as installing and configuring the operating system requires a few extra steps and a fair amount of patience.</p>
+<p><img alt="Odroid M2" class="gallery-image" data-flex-basis="232px" data-flex-grow="96" height="529" loading="lazy" sizes="(max-width: 767px) calc(100vw - 30px), (max-width: 1023px) 700px, (max-width: 1279px) 950px, 1232px" src="https://dev.iostream.pl/posts/2026-06-17/odroidm2-1.jpg" width="512"></p>
+<p>The board vendor seems particularly fond of shipping museum-grade software as officially supported images. Personally, I am not a fan of running <code>Ubuntu 20.04</code> with a <code>4.9</code> or <code>5.1</code> kernel in 2026. That is not exactly what modern workloads are looking for.</p>
+<p>Instead, I strongly recommend using <code>Armbian</code>, whose developers release updates regularly. If you&rsquo;re impatient, you can always build your own image.</p>
+<p>Unfortunately, after installing the official image on an SD card, it quickly becomes apparent that <code>Kubernetes</code> is not particularly happy with the default kernel configuration. The kernel is built with only a minimal set of features enabled, so it is time to roll up your sleeves and build a custom version.</p>
+<h2 id="storage">Storage
+</h2><p>The <code>Odroid M2</code> provides an <code>M.2 NVMe</code> slot on the underside of the board, making SSD installation straightforward. Simply insert the drive, secure it using the supplied screw, and enjoy your new storage.</p>
+<p><img alt="Odroid M2 with NVME disk (2280 format)" class="gallery-image" data-flex-basis="230px" data-flex-grow="96" height="533" loading="lazy" sizes="(max-width: 767px) calc(100vw - 30px), (max-width: 1023px) 700px, (max-width: 1279px) 950px, 1232px" src="https://dev.iostream.pl/posts/2026-06-17/odroidm2-2.jpg" width="512"></p>
+
+ <blockquote>
+ <p><strong>Important:</strong> The board cannot boot directly from an NVMe SSD. You must use either an SD card or the built-in eMMC module for booting.</p>
+
+ </blockquote>
+<p>Take a close look at the connectors and switches on the board. One of them controls the SD/eMMC boot source selection. During installation and initial setup, leave it in the <code>Micro SD</code> position.</p>
+<p><img alt="Boot source selection" class="gallery-image" data-flex-basis="386px" data-flex-grow="161" height="318" loading="lazy" sizes="(max-width: 767px) calc(100vw - 30px), (max-width: 1023px) 700px, (max-width: 1279px) 950px, 1232px" src="https://dev.iostream.pl/posts/2026-06-17/odroidm2-3.jpg" width="512"></p>
+<h2 id="building-the-system">Building the System
+</h2><p>Additional requirements: two SD cards (assuming limited prior experience and the possibility of rebuilding the image later).</p>
+<h3 id="bootstrap">Bootstrap
+</h3><p>Start by installing the latest version of <code>Armbian</code> onto an SD card and booting from it.</p>
+<p>Next:</p>
+<ul>
+<li>Complete the initial system configuration (passwords, user accounts, locale, and everything else the setup wizard asks for).</li>
+<li>Allow your user to execute <code>sudo</code> without a password by adding something similar to <code>/etc/sudoers</code>:</li>
+</ul>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>marcin ALL=(ALL) NOPASSWD:ALL
+</span></span></code></pre></div><ul>
+<li>Install <code>git</code>.</li>
+<li>Clone the build repository:</li>
+</ul>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>git clone --depth <span style="color:#ae81ff">1</span> https://github.com/armbian/build
+</span></span></code></pre></div><ul>
+<li>Launch the main build script:</li>
+</ul>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>cd build
+</span></span><span style="display:flex;"><span>./compile.sh
+</span></span></code></pre></div><p>The script handles the entire build process:</p>
+<ul>
+<li>installs missing dependencies,</li>
+<li>guides the user through the required configuration,</li>
+<li>downloads and builds the kernel,</li>
+<li>fetches all remaining packages,</li>
+<li>generates a complete system image.</li>
+</ul>
+<h3 id="configuration-and-build">Configuration and Build
+</h3><p>Important options in the configuration wizard:</p>
+<ul>
+<li><code>Show a kernel configuration menu before compilation</code></li>
+</ul>
+<p>The default kernel configuration is generally reasonable, but it is worth verifying that options required by Kubernetes are enabled, particularly various <code>netfilter</code> features.</p>
+<ul>
+<li><code>Choose a board</code> → <strong>odroidm2</strong></li>
+<li><code>Choose a kernel</code> → <strong>current</strong></li>
+<li><code>Choose a release package base</code> → <strong>noble</strong></li>
+</ul>
+<p>(<code>resolute</code> has recently appeared, but I have not tested it yet.)</p>
+<ul>
+<li><code>Choose image type</code> → <strong>Image with console interface</strong></li>
+<li><code>Choose image type (II)</code> → <strong>Standard image with console interface</strong></li>
+</ul>
+<p>You may spend anywhere from a few minutes to several hours reviewing kernel options, which is why I recommend having a spare SD card available.</p>
+<p>Once configuration is complete, the build system will spend quite some time compiling kernels, building packages, and assembling the final image.</p>
+<p>During that time, you can:</p>
+<ul>
+<li>go for a run,</li>
+<li>visit the swimming pool,</li>
+<li>ride a bicycle,</li>
+<li>or, as a last resort, take a very long walk.</li>
+</ul>
+<p>Once the build completes successfully, you should find something similar to the following in <code>output/images</code>:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>Armbian-unofficial_26.08.0-trunk_Odroidm2_resolute_current_6.18.35.img
+</span></span></code></pre></div><p>Yes, every locally built image automatically receives the <code>-unofficial</code> suffix.</p>
+<h3 id="writing-the-image">Writing the Image
+</h3><p>Since the device only provides a single SD card slot, you will need to transfer the generated image to your regular workstation and write it to the second SD card.</p>
+<p>After that:</p>
+<ul>
+<li>shut down the device,</li>
+<li>replace the SD card,</li>
+<li>power it on,</li>
+<li>enjoy your shiny new system,</li>
+<li>go through the initial configuration one more time.</li>
+</ul>
+<p>Make sure the SSD is visible:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>lsblk | grep nvme0
+</span></span></code></pre></div><p>The output should look similar to:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>nvme0n1
+</span></span></code></pre></div><h2 id="installing-the-system-onto-emmc-and-nvme">Installing the System onto eMMC and NVMe
+</h2>
+ <blockquote>
+ <p>Running from an SD card is useful for diagnostics and experimentation, but the built-in eMMC should be used for everyday operation.</p>
+
+ </blockquote>
+<p>To begin installation:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>armbian-install
+</span></span></code></pre></div><p>The most important choice during installation is:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>boot from eMMC, root from NVMe
+</span></span></code></pre></div><p>The installer will warn about potential data loss, create fresh partitions on both eMMC and SSD storage, and transfer the already configured system onto the SSD.</p>
+<p>As a result, you will not need to repeat the entire setup process again.</p>
+<p>Once installation completes:</p>
+<ul>
+<li>shut down the device,</li>
+<li>remove the SD card,</li>
+<li>switch the boot selector to <code>eMMC</code>,</li>
+<li>power the board on,</li>
+<li>enjoy a significantly faster-booting <code>Odroid M2</code>.</li>
+</ul>
+<h2 id="final-system-configuration">Final System Configuration
+</h2><p>The first thing to do is disable swap.</p>
+<p>Check whether swap is active:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>swapon --show
+</span></span><span style="display:flex;"><span>free -h
+</span></span></code></pre></div><p>Typical output:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>NAME TYPE SIZE USED PRIO
+</span></span><span style="display:flex;"><span>/swap.img file 8G 0B -2
+</span></span></code></pre></div><p>Disable it completely:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>sudo swapoff -a
+</span></span></code></pre></div><p>If <code>swapon --show</code> reports something like:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>/dev/zram0
+</span></span></code></pre></div><p>then zram should be disabled as well:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>sudo systemctl disable --now armbian-zram-config
+</span></span></code></pre></div><p>Optionally remove the configuration:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>sudo rm -f /etc/default/armbian-zram-config
+</span></span></code></pre></div><p>Kubernetes does not particularly appreciate active swap devices, so it is best to disable them before proceeding further.</p>
+<p>Your user account probably no longer has passwordless sudo access, so repeat the same <code>sudoers</code> modification as before.</p>
+<p>Finally, replace your SSH keys:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>ssh-copy-id marcin@odroidm2
+</span></span></code></pre></div><p>In my case:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>ssh-copy-id marcin@10.10.10.24
+</span></span></code></pre></div><p>Voilà. The system is now ready for the next stage.</p>

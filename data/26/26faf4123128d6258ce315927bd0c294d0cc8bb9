@@ -1,0 +1,435 @@
+<p>A few days ago I released the <a href="https://git.andros.dev/org-social/desktop/releases/">Org Social desktop client</a>. It's written in Clojure (a Lisp dialect that runs on the JVM) with <a href="https://github.com/cljfx/cljfx" rel="noopener noreferrer" target="_blank">cljfx</a>, a declarative wrapper around JavaFX. The most interesting part, and the reason for this article, is that it ships as a native executable for macOS, Linux and Windows. You can run it without having the Java Virtual Machine installed! The user downloads a file, opens it and it works.</p>
+<p><img alt="Org Social desktop on macOS: the home timeline with posts from the network and the side menu" src="https://img.andros.dev/JtNqCXb4RMYizc-vHsITplTn7mI=/filters:format(avif):quality(85)/https://andros.dev/media/blog/2026/12/org-social-desktop-timeline.png" /></p>
+<p>The app also looks good, and it's fast and light. If you've built apps in Java, you may recognize some interface elements that remind you of Swing, like the dropdowns or the scrollbars, but otherwise it feels like a real native app.</p>
+<p>All of this comes from many hours of fine-tuning, because there's hardly any documentation. Almost nothing has been written about cljfx compiled with <code>native-image</code>, and even less that works on all three systems. I've been building internal apps at my company with this same technique for a while, and I've learned a lot about compiling Clojure with GraalVM and JavaFX.</p>
+<p>The best way to see it is with a textbook example like adding two numbers: two text fields, a button and a label where the sum appears. Then we'll compile the app to a native executable.</p>
+<p><img alt="The example app on macOS: a window with two fields, 2 and 3.5, the Add button and the result 5.5" src="https://img.andros.dev/voVf1UokTkL4iOfgACrOCHtKk-w=/filters:format(avif):quality(85)/https://andros.dev/media/blog/2026/12/cljfx-native-sum-app.png" /></p>
+<p>If you don't want to read the whole article, the complete project, workflows included, is at <a href="https://github.com/tanrax/cljfx-native-image" rel="noopener noreferrer" target="_blank">cljfx-native-image</a>.</p>
+<h2 id="blog-single-content__title--requirements" class="blog-single__content-title">Requirements</h2>
+<p>We'll need:</p>
+<ul>
+<li><a href="https://clojure.org/guides/install_clojure" rel="noopener noreferrer" target="_blank">Clojure CLI</a>.</li>
+<li>GraalVM 25, which includes <code>native-image</code>. On macOS: <code>brew install --cask graalvm-jdk@25</code>.</li>
+</ul>
+<p>If you're on Linux or Windows, follow the GraalVM installation instructions.</p>
+<p>Let's start by organizing the project.</p>
+<h2 id="blog-single-content__title--project-structure" class="blog-single__content-title">Project structure</h2>
+<p>I'm going to separate the business logic from the interface.</p>
+<ul>
+<li><strong>sum</strong>: project folder.<ul>
+<li>deps.edn: dependencies and aliases.</li>
+<li>build.clj: native build.</li>
+<li><strong>src</strong><ul>
+<li><strong>sum</strong><ul>
+<li><strong>core</strong><ul>
+<li>calculator.clj: business logic, pure functions.</li>
+</ul>
+</li>
+<li><strong>infra</strong><ul>
+<li>ui.clj: the cljfx interface.</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><strong>launcher</strong><ul>
+<li>sum.clj: entry point of the native executable.</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<p>We'll also have a <code>launcher</code>. It's the key piece that makes everything work with GraalVM; we'll get to it later.</p>
+<p>Now let's move on to the dependencies, the trickiest part.</p>
+<h2 id="blog-single-content__title--dependencies" class="blog-single__content-title">Dependencies</h2>
+<p>JavaFX isn't pure Java: it carries native code. You have to declare the right libraries for each operating system and architecture.</p>
+<pre class="highlight"><code class="language-clojure">;; deps.edn
+{:paths ["src"]
+ :deps {org.clojure/clojure {:mvn/version "1.12.8"}
+        cljfx/cljfx {:mvn/version "1.10.366"
+                     :exclusions [org.openjfx/javafx-base
+                                  org.openjfx/javafx-controls
+                                  org.openjfx/javafx-graphics
+                                  org.openjfx/javafx-media
+                                  org.openjfx/javafx-web]}
+        org.openjfx/javafx-base$mac-aarch64 {:mvn/version "27.0.1"}
+        org.openjfx/javafx-controls$mac-aarch64 {:mvn/version "27.0.1"}
+        org.openjfx/javafx-graphics$mac-aarch64 {:mvn/version "27.0.1"}
+        org.openjfx/javafx-base$linux {:mvn/version "27.0.1"}
+        org.openjfx/javafx-controls$linux {:mvn/version "27.0.1"}
+        org.openjfx/javafx-graphics$linux {:mvn/version "27.0.1"}
+        org.openjfx/javafx-base$win {:mvn/version "27.0.1"}
+        org.openjfx/javafx-controls$win {:mvn/version "27.0.1"}
+        org.openjfx/javafx-graphics$win {:mvn/version "27.0.1"}}
+ :aliases
+ {:run {:main-opts ["-m" "sum.infra.ui"]
+        :jvm-opts ["--enable-native-access=ALL-UNNAMED"]}
+  :native {:extra-deps {us.hebi.graalvm/jfx-static-feature {:mvn/version "1.1.1"}
+                        ;; must match the JavaFX version exactly
+                        us.hebi.graalvm/jfx-static-libs {:mvn/version "27.0.1"}}}
+  :build {:deps {io.github.clojure/tools.build {:mvn/version "0.10.14"}}
+          :ns-default build}}}</code></pre>
+<p>The key parts:</p>
+<ol>
+<li><strong>I exclude the JavaFX that comes with cljfx</strong> and declare my own. That way I control the exact version, which must match the static libraries.</li>
+<li><strong>I declare JavaFX for each platform</strong> with its classifier (<code>$mac-aarch64</code>, <code>$linux</code>, <code>$win</code>). Each jar carries the native code for its system. On the JVM they live together without problems, but for the native build we'll filter out the ones we don't need.</li>
+<li><strong>The <code>:native</code> alias adds <a href="https://github.com/HebiRobotics/jfx-static-feature" rel="noopener noreferrer" target="_blank">StaticFX</a></strong>. On the JVM, JavaFX loads its native libraries (<code>.dylib</code>, <code>.so</code>, <code>.dll</code>) at run time. For the executable to be a single file, they have to be linked inside it. StaticFX provides those libraries compiled statically and a GraalVM <em>Feature</em> that wires them up. Its version must be identical to JavaFX's.</li>
+</ol>
+<p>It's a bit dense if you haven't worked with GraalVM, but I explain some parts of the build in more detail later.</p>
+<p>Let's get to the business logic.</p>
+<h2 id="blog-single-content__title--the-core-adding" class="blog-single__content-title">The core: adding</h2>
+<p>Everything is pure functions. Nothing special if you already know Clojure.</p>
+<pre class="highlight"><code class="language-clojure">;; src/sum/core/calculator.clj
+(ns sum.core.calculator
+  "Business logic: pure functions, no JavaFX."
+  (:require [clojure.string :as str]))
+
+(defn parse-number
+  "Parse user text into a number, or nil when it isn't one."
+  [text]
+  (let [clean (str/replace (str/trim (str text)) "," ".")]
+    (when (re-matches #"-?\d+(\.\d+)?" clean)
+      (parse-double clean))))
+
+(defn add
+  "Add two numbers typed by the user."
+  [a b]
+  (let [x (parse-number a)
+        y (parse-number b)]
+    (if (and x y)
+      {:ok (+ x y)}
+      {:error "Both fields must be numbers"})))</code></pre>
+<p>We parse the numbers with <code>parse-number</code>.</p>
+<p>The <code>add</code> function returns a map with the <code>:ok</code> key when everything goes well, or <code>:error</code> when something fails.</p>
+<pre class="highlight"><code class="language-clojure">(add "2" "3,5")   ;; =&gt; {:ok 5.5}
+(add "2" "three") ;; =&gt; {:error "Both fields must be numbers"}</code></pre>
+<p>Now let's move on to the UI.</p>
+<h2 id="blog-single-content__title--the-interface-with-cljfx" class="blog-single__content-title">The interface with cljfx</h2>
+<p>cljfx works like React, with state. You describe the interface with maps built from a state, and when the state changes, cljfx updates only what's needed. The state lives in an atom.</p>
+<p>Events, for their part, are maps that reach a single function, <code>handle</code>.</p>
+<pre class="highlight"><code class="language-clojure">;; src/sum/infra/ui.clj
+(ns sum.infra.ui
+  "Desktop interface with cljfx."
+  (:require [cljfx.api :as fx]
+            [sum.core.calculator :as calculator]))
+
+(def *state
+  (atom {:a "" :b "" :result ""}))
+
+(defn format-result [{:keys [ok error]}]
+  (or error (str "Result: " ok)))
+
+(defn handle [{:keys [event/type fx/event field]}]
+  (case type
+    ::type (swap! *state assoc field event)
+    ::add (let [{:keys [a b]} @*state]
+            (swap! *state assoc :result (format-result (calculator/add a b))))))
+
+(defn root [{:keys [a b result]}]
+  {:fx/type :stage
+   :showing true
+   :title "Sum"
+   :scene {:fx/type :scene
+           :root {:fx/type :v-box
+                  :padding 20
+                  :spacing 10
+                  :children [{:fx/type :text-field
+                              :prompt-text "First number"
+                              :text a
+                              :on-text-changed {:event/type ::type :field :a}}
+                             {:fx/type :text-field
+                              :prompt-text "Second number"
+                              :text b
+                              :on-text-changed {:event/type ::type :field :b}}
+                             {:fx/type :button
+                              :text "Add"
+                              :on-action {:event/type ::add}}
+                             {:fx/type :label
+                              :text result}]}}})
+
+(def renderer
+  (fx/create-renderer
+   :middleware (fx/wrap-map-desc #'root)
+   :opts {:fx.opt/map-event-handler #'handle}))
+
+(defn start! []
+  (fx/mount-renderer *state renderer))
+
+(defn -main [&amp; _]
+  (start!))</code></pre>
+<p>The interface is a translator: it reads the fields, calls the core and draws what it returns. It makes development much simpler, since you don't have to worry about JavaFX threads or update the UI by hand. As soon as you change the state, cljfx does the dirty work of repainting.</p>
+<p>As it stands, you can run the app on the JVM with:</p>
+<pre class="highlight"><code class="language-sh">clojure -M:run</code></pre>
+<p>And this is where it would all end if every operating system had Java installed. Unfortunately, they don't.</p>
+<h2 id="blog-single-content__title--cljfx-and-graalvm-dont-get-along" class="blog-single__content-title">cljfx and GraalVM don't get along</h2>
+<p>When you work with GraalVM, <code>native-image</code> compiles your app into a binary that doesn't need Java. To do that, it analyzes your program at build time and puts into the binary everything that could ever run. And... this clashes with three habits of Clojure and cljfx:</p>
+<ol>
+<li><strong>Clojure loads namespaces by name at run time.</strong> The same goes for every class you import. If GraalVM doesn't know in advance that you'll ask for them, they won't be in the binary.</li>
+<li><strong>cljfx loads its components lazily.</strong> Each <code>:fx/type</code> (<code>:button</code>, <code>:label</code>...) is resolved with <code>requiring-resolve</code> the first time it's used. A native executable can't compile new code, so they all have to be compiled beforehand.</li>
+<li><strong>cljfx namespaces touch JavaFX when they load</strong>, and that requires the graphics toolkit to be running. The usual way to use Clojure with GraalVM is to initialize everything at build time (<code>--initialize-at-build-time</code>), but you can't store a live graphics toolkit inside the binary!</li>
+</ol>
+<p>You have to split the work between two moments:</p>
+<pre class="mermaid">flowchart LR
+    subgraph BUILD["Build time (native-image)"]
+        direction TB
+        B1["clojure.core, clojure.set, clojure.string"]
+        B2["launcher.sum"]
+    end
+    subgraph RUN["Run time (the binary)"]
+        direction TB
+        R1["Application/launch starts JavaFX"]
+        R2["requiring-resolve loads sum.infra.ui and cljfx<br/>from their AOT classes"]
+        R1 --> R2
+    end
+    BUILD --> RUN
+    style BUILD fill:#dbeafe,stroke:#3b82f6,color:#1e3a8a
+    style RUN fill:#dcfce7,stroke:#22c55e,color:#14532d</pre>
+<p>So Clojure and a small <code>launcher</code> are initialized at build time. The app and cljfx, on the other hand, are compiled ahead of time (AOT) but loaded at run time, once JavaFX is up. And finally, a metadata file tells GraalVM which classes will be looked up by name. In other words, you have to juggle build time and run time.</p>
+<p>The launcher looks like this:</p>
+<pre class="highlight"><code class="language-clojure">;; src/launcher/sum.clj
+(ns launcher.sum
+  "Native entry point. Initialized at build time: it only starts JavaFX and
+  loads the app at run time."
+  ;; Clojure namespaces cljfx needs: loaded at build time.
+  (:require [clojure.set]
+            [clojure.string])
+  (:import [javafx.application Application])
+  (:gen-class))
+
+(gen-class :name launcher.App
+           :extends javafx.application.Application
+           :prefix "app-")
+
+(defn app-start [_ _stage]
+  ((requiring-resolve 'sum.infra.ui/start!)))
+
+(defn -main [&amp; args]
+  (System/setProperty "cljfx.skip-javafx-initialization" "true")
+  (Application/launch (Class/forName "launcher.App") (into-array String args)))</code></pre>
+<p>It's little code, but it needs quite a few explanations:</p>
+<ul>
+<li><strong>It lives outside <code>sum.*</code></strong>. GraalVM initializes by package (<code>--initialize-at-build-time=clojure,launcher</code>). If it were in <code>sum</code>, it would drag the interface into build time.</li>
+<li><strong><code>gen-class</code> creates <code>launcher.App</code></strong>, a subclass of <code>Application</code>. Starting JavaFX with <code>Application/launch</code> is the only way that works in a native macOS executable. The alternative, <code>Platform/startup</code>, fails because it requires the main thread to run the macOS event loop (<code>CFRunLoop</code>), and a GraalVM binary doesn't.</li>
+<li><strong><code>cljfx.skip-javafx-initialization</code></strong> stops cljfx from trying to start JavaFX on its own when it loads. <code>launch</code> already does it.</li>
+<li><strong><code>requiring-resolve</code></strong> loads the interface once JavaFX is running, never before.</li>
+<li><strong>It requires <code>clojure.set</code> and <code>clojure.string</code></strong>. cljfx uses them. Since Clojure is initialized at build time, the binary only contains the Clojure namespaces that were loaded then. If you don't name them here, you'll see an error that looks like Clojure's but is GraalVM's:</li>
+</ul>
+<pre class="highlight"><code class="language-text">Caused by: java.io.FileNotFoundException: Could not locate clojure/set__init.class,
+clojure/set.clj or clojure/set.cljc on classpath.</code></pre>
+<p>We now have all the pieces of the app. The hardest part is left: telling GraalVM how to compile them.</p>
+<h2 id="blog-single-content__title--the-build-buildclj" class="blog-single__content-title">The build: build.clj</h2>
+<p>The whole process lives in <code>build.clj</code>, which does four things:</p>
+<ul>
+<li>Pick the classpath</li>
+<li>Compile ahead of time</li>
+<li>Generate the metadata</li>
+<li>Call <code>native-image</code></li>
+</ul>
+<p>Let's start with the classpath, where we only want the JavaFX of the system you're building on.</p>
+<h3 id="blog-single-content__title--only-your-systems-javafx" class="blog-single__content-title">Only your system's JavaFX</h3>
+<pre class="highlight"><code class="language-clojure">;; build.clj
+(ns build
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.tools.build.api :as b])
+  (:import [java.io File]
+           [java.nio.file Files]))
+
+(def class-dir "target/classes")
+
+(def windows? (str/starts-with? (System/getProperty "os.name") "Windows"))
+
+(defn host-classifier
+  "JavaFX classifier of the machine running the build."
+  []
+  (let [os (str/lower-case (System/getProperty "os.name"))
+        arm? (= "aarch64" (System/getProperty "os.arch"))]
+    (cond
+      (str/includes? os "win") "win"
+      (str/includes? os "mac") (if arm? "mac-aarch64" "mac")
+      :else (if arm? "linux-aarch64" "linux"))))
+
+(defn classpath
+  "Classpath without the JavaFX jars of other platforms."
+  []
+  (let [roots (:classpath-roots (b/create-basis {:project "deps.edn" :aliases [:native]}))]
+    (remove (fn [root]
+              (when-let [[_ c] (re-find #"-(mac-aarch64|mac|win|linux-aarch64|linux)\.jar$" root)]
+                (not= c (host-classifier))))
+            roots)))
+
+(defn sh! [&amp; args]
+  (let [{:keys [exit]} (b/process {:command-args args})]
+    (when-not (zero? exit)
+      (throw (ex-info "Command failed" {:args args})))))</code></pre>
+<p><code>native-image</code> only builds for the system it runs on. There's no cross-compilation, so each system builds its own binary. That's why we remove the JavaFX jars of the other platforms.</p>
+<h3 id="blog-single-content__title--compiling-ahead-of-time-aot-with-javafx-available" class="blog-single__content-title">Compiling ahead of time (AOT) with JavaFX available</h3>
+<pre class="highlight"><code class="language-clojure">(def fx-namespaces
+  "cljfx components used by the views (:fx/type)."
+  '[cljfx.fx.stage cljfx.fx.scene cljfx.fx.v-box
+    cljfx.fx.text-field cljfx.fx.button cljfx.fx.label])
+
+(defn aot
+  "Compile the launcher, the app and the cljfx components. JavaFX must be
+  available here: cljfx touches controls while loading."
+  [roots]
+  (let [script (io/file "target/compile.clj")]
+    (io/make-parents script)
+    (spit script (pr-str `(do (binding [*compile-path* ~class-dir
+                                        *compile-files* true
+                                        *warn-on-reflection* true]
+                                (require '~'launcher.sum '~'sum.infra.ui
+                                         ~@(map (fn [n] `'~n) fx-namespaces)))
+                              (System/exit 0))))
+    (io/make-parents (io/file class-dir "x"))
+    (sh! (str (System/getProperty "java.home") "/bin/java")
+         "-Dclojure.compiler.direct-linking=true"
+         "--enable-native-access=ALL-UNNAMED"
+         "-cp" (str/join File/pathSeparator (cons "src" roots))
+         "clojure.main" (str script))))</code></pre>
+<p>The trick for the lazy components: <code>fx-namespaces</code>. It lists one namespace for each <code>:fx/type</code> the interface uses: <code>:v-box</code> is <code>cljfx.fx.v-box</code>, <code>:text-field</code> is <code>cljfx.fx.text-field</code>, and so on.</p>
+<p>By requiring them during compilation, they get compiled like everything else.</p>
+<p><code>*warn-on-reflection*</code> goes in the <code>binding</code>, never in the launcher code with a <code>set!</code>. If you do that, GraalVM throws an error: the launcher is initialized at build time, and there's no active <code>binding</code> there to <code>set!</code>. Remember it, because the same happens with any library that does it when it loads.</p>
+<p>In a real app, the <code>fx-namespaces</code> list grows with every new component. In Org Social I generate it: <code>build.clj</code> searches the code with a regular expression for every <code>:fx/type :something</code> and matches it against cljfx's component map.</p>
+<p>That's why there's a rule you can't break: <strong>never choose a type dynamically</strong>.</p>
+<p>A...</p>
+<pre class="highlight"><code class="language-clojure">(if secret? :password-field :text-field)</code></pre>
+<p>...isn't found by the search, the component isn't compiled and the app fails when it opens that screen.</p>
+<h3 id="blog-single-content__title--reflection-metadata" class="blog-single__content-title">Reflection metadata</h3>
+<pre class="highlight"><code class="language-clojure">(defn class-name [path]
+  (-&gt; path (str/replace "\\" "/") (str/replace #"\.class$" "") (str/replace "/" ".")))
+
+(defn referenced-classes
+  "Class names written inside a compiled class: Clojure resolves them with
+  Class/forName when the namespace loads."
+  [file]
+  (-&gt;&gt; (String. (Files/readAllBytes (.toPath file)) "ISO-8859-1")
+       (re-seq #"(?:java|javax|javafx|jdk|com\.sun|clojure|cljfx|sum|launcher)\.[A-Za-z0-9_.$]+")
+       (remove #(str/ends-with? % "."))))
+
+(defn write-metadata
+  "Register for reflection every compiled class and every class they name."
+  []
+  (let [files (-&gt;&gt; (file-seq (io/file class-dir))
+                   (filter #(str/ends-with? (str %) ".class")))
+        compiled (map #(class-name (subs (str %) (inc (count class-dir)))) files)
+        types (sort (set (concat compiled (mapcat referenced-classes files))))
+        entry #(if (= % "launcher.App")
+                 "{\"type\": \"launcher.App\", \"methods\": [{\"name\": \"&lt;init&gt;\", \"parameterTypes\": []}]}"
+                 (str "{\"type\": \"" % "\"}"))
+        file (io/file class-dir "META-INF/native-image/sum/reachability-metadata.json")]
+    (io/make-parents file)
+    (spit file (str "{\"reflection\": [\n" (str/join ",\n" (map entry types)) "\n],\n"
+                    "\"resources\": [{\"glob\": \"cljfx/**/*__init.class\"},\n"
+                    "              {\"glob\": \"sum/**/*__init.class\"}]}\n"))))</code></pre>
+<p>This is the least obvious part. When Clojure loads a compiled namespace, it does two things GraalVM doesn't see coming:</p>
+<ul>
+<li>It looks for the <code>.../__init.class</code> resource to know that a compiled version exists. Hence the <code>resources</code> section of the JSON.</li>
+<li>It resolves the <code>__init</code> class with <code>Class/forName</code>, and every class the namespace imports. Hence the <code>reflection</code> section.</li>
+</ul>
+<p>To know which classes each namespace imports, it's enough to search for their names in the <code>.class</code> files, where they're written as text. If one is missing, the binary fails at run time with a <code>ClassNotFoundException</code>.</p>
+<h3 id="blog-single-content__title--native-image" class="blog-single__content-title">native-image</h3>
+<pre class="highlight"><code class="language-clojure">(defn native [_]
+  (b/delete {:path "target"})
+  (let [roots (classpath)
+        image-roots (remove #{"src"} roots)]
+    (aot roots)
+    (write-metadata)
+    (apply sh! (cond-&gt; [(str (System/getProperty "java.home") "/bin/native-image" (when windows? ".cmd"))
+                        "-cp" (str/join File/pathSeparator (cons class-dir image-roots))
+                        "--initialize-at-build-time=clojure,launcher"
+                        "--enable-native-access=ALL-UNNAMED"
+                        "--no-fallback"
+                        "-o" "target/sum"]
+                 ;; Windows: a GUI program, without a console window
+                 windows? (conj "-H:NativeLinkerOption=/SUBSYSTEM:WINDOWS"
+                                "-H:NativeLinkerOption=/ENTRY:mainCRTStartup")
+                 true (conj "launcher.sum")))))</code></pre>
+<ul>
+<li><strong><code>image-roots</code> removes <code>src</code></strong>. Only the compiled classes should reach the binary. If the <code>.clj</code> files get in, Clojure tries to load the source code instead of the classes, and a native executable can't compile it.</li>
+<li><strong><code>--initialize-at-build-time=clojure,launcher</code></strong>: Clojure and the launcher, nothing else. cljfx and the app are initialized at run time.</li>
+<li><strong><code>--no-fallback</code></strong>: if something can't be compiled, let the build fail. Without this option, GraalVM may produce a fallback image instead, which needs a JVM to run.</li>
+</ul>
+<p>StaticFX doesn't need any options. Its jar carries its own configuration in <code>META-INF/native-image</code>, and GraalVM reads it by itself.</p>
+<h2 id="blog-single-content__title--build-and-run" class="blog-single__content-title">Build and run</h2>
+<pre class="highlight"><code class="language-sh">export JAVA_HOME=/Library/Java/JavaVirtualMachines/graalvm-25.jdk/Contents/Home
+clojure -T:build native
+target/sum</code></pre>
+<p>On my Mac (Apple Silicon) the build takes about two and a half minutes. The result:</p>
+<ul>
+<li>A <strong>70 MB</strong> executable.</li>
+<li>About <strong>150 MB of RAM</strong> with the window open.</li>
+<li>No Java. If you check its dependencies with <code>otool -L target/sum</code>, only system frameworks show up: AppKit, Metal, CoreText...</li>
+</ul>
+<p>70 MB may seem like a lot, but inside are Clojure, cljfx, the JavaFX graphics toolkit and part of the JDK.</p>
+<h2 id="blog-single-content__title--linux-and-windows" class="blog-single__content-title">Linux and Windows</h2>
+<p>Since <code>native-image</code> doesn't build for other systems, each one needs its own machine. In Org Social I use GitHub Actions for Linux and Windows, and my Mac for macOS.</p>
+<h3 id="blog-single-content__title--linux" class="blog-single__content-title">Linux</h3>
+<p>You need the GTK 3 headers and friends, plus GraalVM 25 (on Ubuntu or Debian):</p>
+<pre class="highlight"><code class="language-sh">sudo apt-get install -y build-essential zlib1g-dev libgtk-3-dev libxtst-dev \
+  libxxf86vm-dev libgl1-mesa-dev libpango1.0-dev xvfb</code></pre>
+<p>Note that we need <code>xvfb</code> (a display server without a screen). JavaFX has to start during the AOT compilation, because cljfx touches controls when it loads, and <code>xvfb-run</code> gives it a virtual display:</p>
+<pre class="highlight"><code class="language-sh">xvfb-run -a clojure -T:build native</code></pre>
+<p>The binary needs GTK 3 on the user's machine and at least the glibc version of the machine where it was built. That's why I build on <code>ubuntu-22.04</code> and not on the latest version. Rule of thumb: the older the build glibc, the more distributions it will run on.</p>
+<p>The full workflow is in <a href="https://github.com/tanrax/cljfx-native-image/blob/main/.github/workflows/linux.yml" rel="noopener noreferrer" target="_blank"><code>.github/workflows/linux.yml</code></a>.</p>
+<h3 id="blog-single-content__title--windows" class="blog-single__content-title">Windows</h3>
+<p>Install Visual Studio 2022 Build Tools with the C++ workload, and GraalVM 25. Then, from the "x64 Native Tools Command Prompt":</p>
+<pre class="highlight"><code class="language-bat">clojure -T:build native</code></pre>
+<p>On GitHub Actions you don't need to set up Visual Studio: the <code>windows-2022</code> runner already has it and <code>native-image</code> finds it by itself.</p>
+<p>The full workflow is in <a href="https://github.com/tanrax/cljfx-native-image/blob/main/.github/workflows/windows.yml" rel="noopener noreferrer" target="_blank"><code>.github/workflows/windows.yml</code></a>.</p>
+<h3 id="blog-single-content__title--macos" class="blog-single__content-title">macOS</h3>
+<p>Nothing special: the same GraalVM and Clojure steps, and <code>clojure -T:build native</code> (<a href="https://github.com/tanrax/cljfx-native-image/blob/main/.github/workflows/macos.yml" rel="noopener noreferrer" target="_blank"><code>.github/workflows/macos.yml</code></a>).</p>
+<h3 id="blog-single-content__title--the-numbers-from-github-actions" class="blog-single__content-title">The numbers from GitHub Actions</h3>
+<div class="table"><table>
+<thead>
+<tr>
+<th>System</th>
+<th>Runner</th>
+<th>Build</th>
+<th>Size</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>macOS (arm64)</td>
+<td><code>macos-latest</code></td>
+<td>2 min</td>
+<td>71 MB</td>
+</tr>
+<tr>
+<td>Linux (x64)</td>
+<td><code>ubuntu-22.04</code></td>
+<td>7 min</td>
+<td>79 MB</td>
+</tr>
+<tr>
+<td>Windows (x64)</td>
+<td><code>windows-2022</code></td>
+<td>7 min</td>
+<td>70 MB</td>
+</tr>
+</tbody>
+</table>
+</div><h2 id="blog-single-content__title--lessons-i-learned" class="blog-single__content-title">Lessons I learned</h2>
+<p>The example works, but a real app uses more parts of JavaFX.</p>
+<ul>
+<li><strong>Make sure you don't use reflection.</strong> Turn on <code>*warn-on-reflection*</code> (with <code>binding</code>, as in <code>build.clj</code>) and remove every warning with type hints. On the JVM, reflection is only slow. In a native image, a method that isn't registered doesn't exist.</li>
+<li><strong>Watch out for libraries that do odd things when they load.</strong> <code>clojure.data.json</code> does a <code>set!</code> on <code>*warn-on-reflection*</code> when it loads, and that breaks build-time initialization. I ended up writing my own JSON codec, about 170 lines.</li>
+<li><strong>The clipboard needs JNI metadata.</strong> JavaFX's native code on macOS calls Java classes through JNI (clipboard, fonts, menus). Pasting text threw <code>NoClassDefFoundError: [Ljava/lang/String;</code>. I fixed it by running the app on the JVM with the <a href="https://www.graalvm.org/latest/reference-manual/native-image/metadata/AutomaticMetadataCollection/" rel="noopener noreferrer" target="_blank">GraalVM tracing agent</a>, copying to the clipboard and keeping what it recorded.</li>
+<li><strong>JavaFX falls back to AWT for images it doesn't understand</strong> (WebP, SVG). AWT isn't in the binary, and loading it crashed the app on Linux. I disabled that fallback at startup by emptying the AWT loader factory in <code>ImageStorage</code>.</li>
+<li><strong>Remote images need <code>--enable-url-protocols=http,https</code></strong>. Without it, loading an avatar from a URL fails.</li>
+<li><strong>Cap the memory.</strong> Without a limit, the heap can grow up to 80% of the RAM and won't give it back on its own. The first emoji on screen makes JavaFX read the whole color table of Apple Color Emoji, about 190 MB at once. With <code>-R:MaxHeapSize=384m</code> and a <code>System/gc</code> ten seconds after startup, the process goes down from 608 MB to 387 MB.</li>
+</ul>
+<p>For everything else, the reference guide is <a href="https://github.com/clj-easy/graal-docs" rel="noopener noreferrer" target="_blank">clj-graal-docs</a>, maintained by the clj-easy community. It helped me a lot.</p>
+<h2 id="blog-single-content__title--final-thoughts" class="blog-single__content-title">Final thoughts</h2>
+<p>cljfx and GraalVM do work together, but you have to orchestrate them:</p>
+<ul>
+<li>Clojure and a small launcher are initialized at build time.</li>
+<li>JavaFX starts at run time, and only then is the interface loaded.</li>
+<li>Everything Clojure looks up by name must be declared in the metadata.</li>
+<li>Each operating system builds its own binary.</li>
+</ul>
+<p>In return, you get a desktop app written in Clojure that the user downloads and opens, without installing Java.</p>
+<p>There's also <code>jpackage</code>, and it's a perfectly valid option. It bundles your app with a trimmed-down JRE, so the user doesn't need to install Java either. However, it still carries a JVM inside, with the same startup and memory costs as any Java app.</p>
+<p>The complete example is at <a href="https://github.com/tanrax/cljfx-native-image" rel="noopener noreferrer" target="_blank">cljfx-native-image</a>. Clone it, replace the sum with your app and let the workflows build the three binaries. And if you want to see all this applied to something bigger than a sum, the code of <a href="https://git.andros.dev/org-social/desktop">Org Social desktop</a> is free software.</p><hr><p>Help me keep writing Every coffee gives me a push toward the next article. <a href="https://ko-fi.com/W7W02LB83">Sure, it's on me!</a></p><p>Send an email to <a href="mailto:comment+article-c5795b91@andros.dev" class="link">comment+article-c5795b91@andros.dev</a> to leave a comment. The subject will be ignored.</p>

@@ -1,0 +1,116 @@
+<h1>Announcing LAP: A Lisp Assembly Program for x86-64</h1>
+
+<p>In the classical Lisp tradition&mdash;going back through MacLisp, Stanford, and the
+Lisp Machine operating systems&mdash;<strong>LAP</strong> (Lisp Assembly Program) was the standard
+bridge between symbolic computation and raw silicon. It wasn't an external tool
+you spawned in a subprocess; it was an internal S-expression representation of
+machine instructions that the compiler or programmer could manipulate with
+  ordinary list-processing tools right inside the running image.</p>
+
+<p>Over the years, as toolchains grew more fragmented, modern systems began
+treating assembly as a textual artifact: you format a string, dump a <code>.s</code> file
+to disk, invoke <code>nasm</code>, <code>gas</code>, or <code>clang</code>, invoke an external linker, and pray
+that parsing errors don't bite you in the subprocess plumbing.</p>
+
+<p>I wanted the old leverage back.</p>
+
+<p>I've just released <a href="https://github.com/jrm-code-project/lap">LAP</a> on
+GitHub: an x86-64 assembler, disassembler, and linker written entirely in
+  portable Common Lisp, with zero external dependencies.</p>
+
+<hr />
+
+<h3>S-Expressions All the Way Down</h3>
+
+<p>The goal of LAP is simple: keep code representation structured from source to
+bit-pattern.</p>
+
+<p>Registers are keywords (<code>:RAX</code>, <code>:ECX</code>, <code>:R8D</code>). Size specifiers are intrinsic
+or explicit keywords. Memory operands use the <code>@</code> list operator to mirror actual
+effective address calculations: base + (index Ã scale) + displacement.</p>
+
+<p>Here is a minimal Windows 64-bit "Hello World" in LAP:</p>
+
+<pre>```lisp
+;;; A standalone Windows 64-bit GUI popup in LAP
+
+(:data :ascii :title "LAP Assembly\0")
+(:data :ascii :message "Hello from LAP! Pure Lisp-generated machine code.\0")
+
+(:label :main)
+  ;; 32-byte shadow space + 8 bytes padding for 16-byte stack alignment
+  (sub :rsp 40)
+
+  ;; MessageBoxA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT uType)
+  (xor :ecx :ecx)
+  (lea :rdx (@ (+ :rip :message)))
+  (lea :r8  (@ (+ :rip :title)))
+  (xor :r9d :r9d)
+  (call (@ (+ :rip :__iat_messageboxa)))
+
+  ;; ExitProcess(0)
+  (xor :ecx :ecx)
+  (call (@ (+ :rip :__iat_exitprocess)))
+
+  (add :rsp 40)
+  (ret)
+```
+</pre>
+
+<p>Notice what is happening here:</p>
+<ul>
+  <li>No string formatting.</li>
+  <li>RIP-relative addressing is written as a natural arithmetic expression: <code>(@ (+ :rip :message))</code>.
+  <li>The assembler and linker resolve relative offsets and fixups
+    symbolically across sections.</li>
+</ul>
+<hr />
+
+<h3>What's in the Box?</h3>
+
+<p>LAP isn't just an instruction encoder; it's an end-to-end toolchain in a
+  single ASDF system:</p>
+<ol>
+  <li><strong>Full-Spectrum Disassembler &
+  Assembler:</strong><br />Covers legacy prefixes, modern 64-bit
+  opcodes, VEX, and EVEX (AVX-512) encodings. The assembler tables are
+  derived directly from the disassembler specifications to ensure that
+  what can be assembled can be accurately disassembled, and
+    vice-versa.</li>
+  <li><strong>Lisp-Native Peephole Optimizer:</strong><br />Because
+  the intermediate representation is pure S-expressions, peephole
+  optimization is straightforward pattern matching and rewrite rules
+    with liveness analysis&mdash;no regexes, no ad-hoc string parsers.</li>
+  <li><strong>COFF & PE32+ Generation:</strong><br />LAP includes
+  modules for building standard COFF sections
+  (<code>.text</code>, <code>.rdata</code>, <code>.data</code>),
+  constructing relocation tables and Import Address Tables (IAT), and
+  packaging the result directly into a valid, standalone Windows PE32+
+    executable file.</li></ol>
+  <p>You feed LAP an S-expression AST from the REPL, and it writes a runnable
+<code>.exe</code>
+ directly to disk without ever calling an external assembler or linker.</p>
+  <hr />
+  <h3>Why Do This in 2026?</h3>
+  <p>Beyond the nostalgia of classic AI Lab toolchains, having a machine code
+generator and disassembler inside the Common Lisp image gives you immediate
+    superpowers:</p>
+  <ul>
+    <li><strong>JIT & Dynamic Code Generation:</strong><br />You can
+    generate specialized machine code routines dynamically, inspect
+    the disassembly AST at the REPL, and patch execution paths on the
+      fly.</li>
+    <li><strong>Whole-Program Inspection:</strong><br />The compiler
+    AST, the assembly AST, and the object formats share the same data
+    model. You can write custom verification passes or security checks
+      using simple higher-order functions.</li>
+    <li><strong>Zero Friction</strong><br />No toolchain rot. No
+    missing C runtimes or mismatched SDK versions. If you have a
+    working Common Lisp implementation (SBCL, CCL, etc.), you have an
+      x86-64 compiler backend.</li>
+  </ul>
+
+  <p>The code and specification are available under the MIT license
+    at: <a href="https://github.com/jrm-code-project/lap">https://github.com/jrm-code-project/lap</a></p>
+
+  <p>  As always, patches, issues, and discussions are welcome.</p>

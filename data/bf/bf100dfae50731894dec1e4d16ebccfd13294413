@@ -1,0 +1,220 @@
+<p>There's a mantra I keep reading: "WebSocket doesn't scale". A short sentence that ends threads and conversations. Yet I rarely see numbers to back it up. Since I wanted to make some performance improvements to <a href="https://django-liveview.andros.dev/">Django LiveView</a>, I thought it was the right moment to get my own figures.</p>
+<p>With a few benchmarks I could measure the latency and find the bottlenecks. A message to 10,000 connected users on a modest server took 7 s to arrive (median). After tuning some settings and spreading the processes, it dropped to just 0.3 s. And there was still room to improve. I was surprised by how well WebSockets scaled.</p>
+<p>TL;DR: WebSocket scales very well. If you work on system limits, compression and how connections are spread across processes, you keep raising the capacity step by step. The problems that remain don't come from the protocol. SSE also uses long-lived connections, so you'd have them too.</p>
+<p>My approach is from Python, with Uvicorn as the ASGI server. The solutions are language and framework agnostic: the techniques and the architecture apply to any stack that uses WebSocket or SSE.</p>
+<h2 id="blog-single-content__title--how-many-connections-can-a-server-handle" class="blog-single__content-title">How many connections can a server handle?</h2>
+<p>Many more than you think. To give a production example, WhatsApp held <a href="https://blog.whatsapp.com/1-million-is-so-2011" rel="noopener noreferrer" target="_blank">2.28 million TCP connections on a single server</a> in 2012. Netflix keeps around <a href="https://www.infoq.com/news/2024/09/netflix-pushy-websocket" rel="noopener noreferrer" target="_blank">200,000 connections per node</a> in its notification system, and LinkedIn reached <a href="https://www.linkedin.com/blog/engineering/archive/instant-messaging-at-linkedin-scaling-to-hundreds-of-thousands-" rel="noopener noreferrer" target="_blank">100,000 per node</a> in its instant messaging, in their case with SSE.</p>
+<p>An open, idle connection is cheap: a file descriptor, a few kilobytes of memory and a ping now and then.</p>
+<p>The hard part is four problems that WebSocket and SSE share:</p>
+<ol>
+<li><strong>Delivering a message to many.</strong> With 10,000 people connected, one message to everyone means 10,000 sends.</li>
+<li><strong>Mass reconnections.</strong> You deploy, the server restarts and thousands of browsers try to come back in the same second.</li>
+<li><strong>State.</strong> What happens to the messages sent while a client is reconnecting.</li>
+<li><strong>Infrastructure.</strong> Proxies with limits, timeouts that cut connections and load balancers that spread them badly.</li>
+</ol>
+<p>An SSE connection is also a long-lived connection, with its descriptor, its memory and its messages to deliver. In practice, they do the same thing over a different protocol.</p>
+<h2 id="blog-single-content__title--a-false-sense-of-limits" class="blog-single__content-title">A false sense of limits</h2>
+<p>There are three widespread beliefs about the limits of WebSocket.</p>
+<p>The first is that <strong>a server only accepts 65,535 connections</strong>. It's completely false. A TCP connection is identified by the IP and port of both ends. Your server listens on a single port, and each client arrives from a different IP and port. In theory there are trillions of combinations; in practice, the limit is set by memory and file descriptors. The port limit only affects whoever opens the connections, like a proxy talking to a single backend: on Linux, around 28,000 per destination IP and port. Debunked!</p>
+<p>The second is that <strong>WebSocket uses a lot of memory</strong>, and they're partly right. In Python, Uvicorn enables WebSocket compression by default. This keeps a zlib context for every connection. However, you'll see later that turning compression off changes the numbers in our favor.</p>
+<p>And the one that hits closest to home: <strong>Python can't handle that many connections</strong>. Each Python process runs its event loop and, because of the GIL (the Global Interpreter Lock), its code uses one core at a time. The builds without the GIL, available since Python 3.13, are starting to change that, but they're not the norm yet. The solution is simple: create processes, not more threads! The <a href="https://websockets.readthedocs.io/en/stable/deploy/index.html" rel="noopener noreferrer" target="_blank">websockets library documentation</a> says it too: "Don't scale with threads. Scale only with processes."</p>
+<p>So the limits are easy to get around with configuration and architecture.</p>
+<h2 id="blog-single-content__title--benchmark" class="blog-single__content-title">Benchmark</h2>
+<p>To measure the latency of a message to every client, I set up tests where one laptop acted as the server and another computer acted as the clients:</p>
+<ul>
+<li><strong>Server:</strong> a laptop with a Ryzen 7 4800H (8 cores, 16 threads) and 30 GB of RAM, running Docker. Latest stable Debian.</li>
+<li><strong>Clients:</strong> another computer on a wired connection, opening 500 connections per second. A MacBook Pro M1 with 16 GB of RAM.</li>
+<li><strong>Stack:</strong> Django 6, Channels 4.3, <code>channels-redis</code> 4.3, Uvicorn with 4 processes and nginx in front.</li>
+<li><strong>Test:</strong> from 500 to 10,000 clients. Every client receives 20 messages of 2 KB of HTML, and I measure how long each one takes to arrive.</li>
+</ul>
+<p>Note: a single machine opens every connection and measures the latency, so you might suspect it's part of the bottleneck. I thought so too! However, the data rules it out. Its event loop lagged 350 ms at most, far from the seconds the messages took in the slow tests.</p>
+<p>The code, the scripts and the data are in <a href="https://git.andros.dev/andros/django-channels-scaling-lab">django-channels-scaling-lab</a>.</p>
+<p>I ran every test 3 times. The figures and charts show the median, with bars from the minimum to the maximum.</p>
+<p>Let's look at the results.</p>
+<h3 id="blog-single-content__title--opening-connections" class="blog-single__content-title">Opening connections</h3>
+<p>All 10,000 connections came in without a single error. 99% of the handshakes took less than 15 ms in the median of the three runs (21 ms in the worst one). Redis barely noticed: 13% CPU while the connections came in and under 2% while delivering messages.</p>
+<h3 id="blog-single-content__title--the-limit-is-delivering-the-message" class="blog-single__content-title">The limit is delivering the message</h3>
+<p>With the default setup, a message took:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>Clients</th>
+<th>1,000</th>
+<th>2,000</th>
+<th>5,000</th>
+<th>10,000</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Time</td>
+<td>64 ms</td>
+<td>126 ms</td>
+<td>478 ms</td>
+<td>6,996 ms</td>
+</tr>
+</tbody>
+</table>
+</div><p>Up to 5,000 clients it grows more or less in proportion. At 10,000 it explodes! The 4 processes saturate their 4 cores and the messages queue up. The edge is at 5,000: in one of the three runs it took a second. Still, every message arrived. Late, but it arrived.</p>
+<p>The slowest 1% took about 13 seconds with 10,000 clients. Changing the consumer or the channel layer helps a little, but it doesn't fix the underlying problem: the 4 processes can't do more. Our first bottleneck is the CPU.</p>
+<h3 id="blog-single-content__title--a-slow-handler-blocks" class="blog-single__content-title">A slow handler blocks</h3>
+<p>A handler is the function that runs when a message arrives from a client.</p>
+<p>The danger is that if it takes a long time to answer, it blocks the other clients of its process. This happens because Django Channels runs the synchronous code of every connection in a process on a single thread.</p>
+<p>So I made 10 clients call a handler with a 50 ms delay, like a slow database query. Meanwhile, I measured how long it took the rest to get a reply.</p>
+<p><img alt="Reply time while 10 clients run 50 ms handlers" src="https://img.andros.dev/omlfxcqEa0tzAWqOb06yEt2CMmA=/filters:format(avif):quality(85)/https://andros.dev/media/blog/2026/12/websocket-scaling-echo-slow-p99.png" /></p>
+<p>Without them, any reply arrives in about 5 ms. With them, the slowest 1% goes up to between 200 and 300 ms, for everyone sharing the process! And also with the async consumer. There's the shared thread problem. You'll also see that the lines go up and down with no clear pattern. It depends on whether the slow clients land in the same process as the rest. It's a matter of luck.</p>
+<p>If you give each connection its own thread, the blocking goes away, but the cost is unaffordable: with 10,000 clients that's 10,000 threads, compared to the usual 32. And the message to everyone becomes the slowest of all the variants: 10 seconds with 10,000 clients.</p>
+<p>The solution is fast handlers, and the slow work goes to a task queue, like Celery or Huey. Channels can also send work to a background worker, but with no retries or persistence: if the message is lost, it's lost.</p>
+<h3 id="blog-single-content__title--compression-eats-the-memory" class="blog-single__content-title">Compression eats the memory</h3>
+<p>This chart shows Django's memory per connection, with and without compression.</p>
+<p><img alt="Django memory per connection, with and without compression" src="https://img.andros.dev/qJJW35ZFkjrU19jTXhpAS-nqVw4=/filters:format(avif):quality(85)/https://andros.dev/media/blog/2026/12/websocket-scaling-memory.png" /></p>
+<p>With compression on, each connection cost <strong>246 KiB</strong>. Without it, <strong>51 KiB</strong>. This happens because WebSocket compression is very expensive in memory: every connection keeps a zlib context.</p>
+<p>To turn it off, just add <code>--ws-per-message-deflate false</code> to the Uvicorn command:</p>
+<pre class="highlight"><code class="language-bash">uvicorn myproject.asgi:application --ws-per-message-deflate false</code></pre>
+<p>With 5,000 clients, delivery took almost 30% less time.</p>
+<p>Of course, the price is higher bandwidth. Whether that cost is acceptable depends on your application.</p>
+<h3 id="blog-single-content__title--more-processes-isnt-always-faster" class="blog-single__content-title">More processes isn't always faster</h3>
+<p>Another development myth: "more processes, more speed". I don't blame anyone for thinking so, it's counterintuitive to think otherwise.</p>
+<p>I tried 4, 8 and 16 processes with <code>uvicorn --workers</code>. The improvement wasn't stable: with 10,000 clients and 16 processes, a message to everyone still took 4.3 s. And it varied quite a lot from one run to the next.</p>
+<p>When you count the connections per process, you see the imbalance. In one of the runs with 8 processes, the busiest one had 531 and the least busy one had 77. With <code>--workers</code>, all the processes listen on the same socket. In other words, the operating system spreads the long-lived connections however it likes. And a message to everyone takes as long as the busiest process.</p>
+<p>The fix is one Uvicorn process per core, each on its own port, with nginx spreading the connections evenly with <code>least_conn</code>.</p>
+<p><img alt="Message to everyone with 4, 8 and 16 processes, spread by Uvicorn or by nginx" src="https://img.andros.dev/6CZSZcgex2s6LXmR06q2_RedvsE=/filters:format(avif):quality(85)/https://andros.dev/media/blog/2026/12/websocket-scaling-workers.png" /></p>
+<p>With 10,000 clients, every time you double the processes the time drops by almost half, down to 1.7 s with 16. With <code>--workers</code>, those same 16 processes stay at 4.3 s. The improvement flattens out once the server is no longer saturated. With 5,000 clients, going from 8 to 16 processes barely makes a difference.</p>
+<p>And as a bonus, the blocking from slow handlers almost disappears, because the slow clients land in different processes.</p>
+<h2 id="blog-single-content__title--putting-all-the-improvements-together" class="blog-single__content-title">Putting all the improvements together</h2>
+<p>Look at each improvement on its own, before combining them.</p>
+<p><img alt="Message to everyone with 5,000 clients, changing one thing at a time" src="https://img.andros.dev/d4omYnuPZ1Hjr7Ug86dzjA2uMJk=/filters:format(avif):quality(85)/https://andros.dev/media/blog/2026/12/websocket-scaling-improvements.png" /></p>
+<p>They all help a little, but on their own they're not enough. There are two exceptions: one thread per connection, which makes it almost five times slower, and spreading with nginx without adding processes, which stays the same.</p>
+<p>Now the final test:</p>
+<ul>
+<li>No compression</li>
+<li>Async consumer</li>
+<li>16 processes spread by nginx</li>
+</ul>
+<p>In gray, the default setup. In blue, all the improvements combined.</p>
+<p><img alt="Message to everyone: default setup and with every improvement" src="https://img.andros.dev/6XSU4_DDNPV5lCEudetDhUScIKY=/filters:format(avif):quality(85)/https://andros.dev/media/blog/2026/12/websocket-scaling-final.png" /></p>
+<p>In numbers:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>10,000 clients</th>
+<th>Default</th>
+<th>All combined</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Message to everyone (median)</td>
+<td>6,996 ms</td>
+<td><strong>297 ms</strong></td>
+</tr>
+<tr>
+<td>Memory per connection</td>
+<td>246 KiB</td>
+<td><strong>47 KiB</strong></td>
+</tr>
+</tbody>
+</table>
+</div><p>Memory drops a bit more than with compression off alone (47 vs 51 KiB) because it's a different configuration: it also uses the async consumer and 16 processes.</p>
+<p>23 times faster and with 5 times less memory! It's true that the 23x is about latency, not capacity: the messages delivered per second only grow 2.3 times. Latency improves much more because the default setup is saturated and the messages queue up. Even so, it's still impressive.</p>
+<p>Comparing 4 processes with 16 wouldn't be fair without separating what the processes bring on their own:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>10,000 clients</th>
+<th>Processes</th>
+<th>Django peak CPU</th>
+<th>Message to everyone (median)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Default</td>
+<td>4</td>
+<td>430%</td>
+<td>6,996 ms</td>
+</tr>
+<tr>
+<td>Only 16 processes spread by nginx</td>
+<td>16</td>
+<td>1,300%</td>
+<td>1,722 ms</td>
+</tr>
+<tr>
+<td>All combined</td>
+<td>16</td>
+<td>930%</td>
+<td><strong>297 ms</strong></td>
+</tr>
+</tbody>
+</table>
+</div><p>The 16 processes alone go from 7 s to 1.7 s. The rest comes from turning off compression and using the async consumer, two changes that also save CPU: "All combined" uses about 2 times the CPU of the default setup, not 4.</p>
+<p>And even so, it's still a very good improvement for only touching the configuration.</p>
+<h2 id="blog-single-content__title--how-to-scale-step-by-step" class="blog-single__content-title">How to scale, step by step</h2>
+<h3 id="blog-single-content__title--1-remove-the-limits" class="blog-single__content-title">1. Remove the limits</h3>
+<p>Each proxied WebSocket takes two connections in nginx: one with the browser and another with Django. My configuration had a single worker with <code>worker_connections 1024</code>, so it couldn't go beyond about 512 WebSockets. On top of that, Docker starts containers with a soft limit of 1,024 open files, and each WebSocket is a file.</p>
+<p><img alt="1,000 clients against a default nginx and against a tuned one" src="https://img.andros.dev/YTg_XJCMJNx-8ksqKq6TNjsMu2I=/filters:format(avif):quality(85)/https://andros.dev/media/blog/2026/12/websocket-scaling-nginx-ceiling.png" /></p>
+<p>With the default nginx, only 511 of the 1,000 clients got in. The rest were rejected.</p>
+<pre class="highlight"><code class="language-nginx">worker_processes auto;
+worker_rlimit_nofile 65535;
+
+events {
+    worker_connections 16384;
+}</code></pre>
+<pre class="highlight"><code class="language-yaml"># compose.yaml, in the nginx and Django containers
+ulimits:
+  nofile: { soft: 65535, hard: 65535 }</code></pre>
+<p>Raise <code>ulimits: nofile</code> in every container, not only in the nginx one: Django also opens a file per connection.</p>
+<p>If you change <code>proxy_read_timeout</code>, keep it above Uvicorn's ping (20 s by default). Otherwise, nginx will cut idle connections.</p>
+<h3 id="blog-single-content__title--2-turn-off-compression" class="blog-single__content-title">2. Turn off compression</h3>
+<p>Start Uvicorn with <code>--ws-per-message-deflate false</code>. Each connection goes from 246 to 51 KiB.</p>
+<h3 id="blog-single-content__title--3-one-uvicorn-process-per-core-spread-by-nginx" class="blog-single__content-title">3. One Uvicorn process per core, spread by nginx</h3>
+<p>Forget <code>--workers</code> for WebSockets:</p>
+<pre class="highlight"><code class="language-bash">for i in $(seq 0 3); do
+    uvicorn myproject.asgi:application --host 0.0.0.0 --port $((8000 + i)) \
+        --ws-per-message-deflate false &amp;
+done
+wait -n</code></pre>
+<pre class="highlight"><code class="language-nginx">upstream django {
+    zone django 64k;
+    least_conn;
+    server django:8000 max_fails=0;
+    server django:8001 max_fails=0;
+    server django:8002 max_fails=0;
+    server django:8003 max_fails=0;
+}
+
+server {
+    location /ws/ {
+        proxy_pass http://django;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+    }
+}</code></pre>
+<p><code>least_conn</code> sends each new connection to the process that has the fewest. <code>zone</code> makes all the nginx workers share that count: without it, each worker spreads on its own and one process can end up with twice as many connections as the others. <code>max_fails=0</code> stops nginx from marking the processes as down while Django starts, which shows up as 502 errors after every deploy. And don't forget the <code>location</code> headers: by default nginx talks HTTP/1.0 to the backend and doesn't forward <code>Upgrade</code> or <code>Connection</code>, so without them the WebSocket handshake fails.</p>
+<h3 id="blog-single-content__title--4-make-each-message-cheaper" class="blog-single__content-title">4. Make each message cheaper</h3>
+<p>Async consumers (<code>AsyncJsonWebsocketConsumer</code>) and <code>RedisPubSubChannelLayer</code>:</p>
+<pre class="highlight"><code class="language-python">CHANNEL_LAYERS = {
+    "default": {
+        "BACKEND": "channels_redis.pubsub.RedisPubSubChannelLayer",
+        "CONFIG": {"hosts": ["redis://redis:6379/0"]},
+    },
+}</code></pre>
+<p>And no slow handlers: anything that takes time goes to a task queue like Celery or Huey.</p>
+<h3 id="blog-single-content__title--5-several-machines-with-a-shared-redis" class="blog-single__content-title">5. Several machines with a shared Redis</h3>
+<p>When one machine isn't enough, add another. Channels, for example, is ready for it. The channel layer delivers messages across all the machines that share Redis. Put a load balancer in front (with WebSocket you don't need sticky sessions) and add a random wait to the client's reconnection (<a href="https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/" rel="noopener noreferrer" target="_blank">jitter</a>). Without it, every browser comes back at the same time after a deploy and takes the server down:</p>
+<pre class="highlight"><code class="language-javascript">function reconnectDelay(attempt) {
+  const ceiling = Math.min(30000, 1000 * 2 ** attempt);
+  return Math.random() * ceiling;
+}</code></pre>
+<p>And deploy gradually.</p>
+<p>What about the messages sent while a client is reconnecting? Channels doesn't keep them: the channel layer delivers them at most once, and if the client isn't connected, they're lost. If they matter, number them and, when reconnecting, have the client ask for the ones it missed or reload the full state. SSE has part of this built in: the browser sends back the last ID it received in the <code>Last-Event-ID</code> header. But the history is still stored by your server.</p>
+<h3 id="blog-single-content__title--6-a-dedicated-websocket-server" class="blog-single__content-title">6. A dedicated WebSocket server</h3>
+<p>With tens or hundreds of thousands of connections, the usual approach is for a specialized server to hold the connections while your web server only publishes messages to it.</p>
+<p>One example is <a href="https://centrifugal.dev/" rel="noopener noreferrer" target="_blank">Centrifugo</a>, a WebSocket server written in Go. Django publishes messages to it over HTTP with the <code>cent</code> library, and Centrifugo holds the connections. Its authors measured <a href="https://centrifugal.dev/blog/2020/02/10/million-connections-with-centrifugo" rel="noopener noreferrer" target="_blank">1 million connections with 20 pods</a>.</p>
+<h2 id="blog-single-content__title--final-advice" class="blog-single__content-title">Final advice</h2>
+<p>Choose based on what your application needs, not on the fear that it won't scale. WebSocket offers two things SSE doesn't have: two-way communication over the same connection and binary messages. If your application doesn't need them, SSE is simpler.</p>
+<p>In the end I managed to optimize the Django LiveView broadcast, making it 4 times faster and with lower memory usage. I also applied other improvements that don't fit in this article, like moving the HTML and JSON serialization out. Even so, the benchmark helped me a lot to understand where I should make changes and where I shouldn't.</p>
+<p>So, before blaming WebSocket, measure your stack. The protocol was never the problem.</p><hr><p>Help me keep writing Every coffee gives me a push toward the next article. <a href="https://ko-fi.com/W7W02LB83">Sure, it's on me!</a></p><p>Send an email to <a href="mailto:comment+article-8b001d3b@andros.dev" class="link">comment+article-8b001d3b@andros.dev</a> to leave a comment. The subject will be ignored.</p>

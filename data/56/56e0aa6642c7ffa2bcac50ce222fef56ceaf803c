@@ -1,0 +1,349 @@
+<p>Ever since LMI went bankrupt I've wanted to have a Lisp Machine.  I
+  didn't just want to run Lisp, I wanted to run it down to the metal,
+  with no C layer at the bottom.  I didn't want some lame-ass unix
+  kernel with a Lisp interpreter on top, I wanted 100% Lisp, all the
+  way down.</p>
+
+<p>The effort of writing an entire operating system in Lisp is
+  daunting, but it is largely a matter of putting in the time.  I kept
+  putting it off.  But here we are in 2026 so I thought I'd see if I
+  could get Claude to do the heavy lifting.  I gave it some basic
+  directives get it started (e.g. layout the objects like SBCL does
+  and use SBCL's register conventions), and then set a goal of "make a
+  Lisp OS that can run on bare metal" and I let it go.</p>
+
+<p>Ohh, boy.  Two days and 35,000 LOC later, (plus 13,000 lines
+  of Markdown spec) and it boots Lisp on (virtualized) bare metal.
+  Claude has been an eager little beaver.  Let's see what it has
+  done.</p>
+
+<h2>SBCL Compatibility</h2>
+
+<p>As part of my initial prompt, I had suggested that the Lisp heap
+  be laid out the same way SBCL does it, and that the SBCL register
+  and calling conventions be used.  Claude took this to heart and
+  largely made the system be SBCL compatible overall.  It did not
+  attempt to port SBCL, but whenever it had to make a design
+  descision, it tried to make it compatible with SBCL.  There are
+  worst designs to be compatible with.</p>
+
+<h2>COFF FASL</h2>
+
+<p>In addition to SBCL compatibility, I suggested that it use the COFF
+  format for FASL files.  This is a good idea because it allows the
+  FASL files to be loaded by a standard COFF loader, and it allows
+  the FASL files to be linked with other COFF objects.  It also allows
+  the FASL files to be debugged with standard COFF debuggers.</p>
+
+<p>DJOS adopts the standard x86-64 PE/COFF object format, maintaining
+specification compliance to preserve interoperability with standard tools like
+<code>objdump</code> and <code>lld-link</code>. Rather than defining a non-standard container, Lisp
+runtime metadata is encoded directly into COFF's symbol and section tables. The
+16-bit symbol <code>Type</code> field reserves the high byte for standard COFF
+classification (identifying executable entry points to external linkers), while
+the low byte functions as a DJOS object discriminator distinguishing symbols,
+code components, <code>fdefn</code> structures, and layouts. Tagged 18-byte auxiliary
+symbol records supply descriptor lowtags, widetags, calling conventions, and
+offsets into GC stack maps.</p>
+
+<p>
+  Static heap data and compiled functions are organized into dedicated
+sections&mdash;such as <code>.ltext</code>, <code>.lsym</code>, <code>.lfdefn</code>, <code>.llayout</code>, and <code>.ldata</code>&mdash;that map
+directly into immobile and pseudo-static address spaces. Relocations use
+standard <code>IMAGE_REL_AMD64_ADDR64</code> entries. Because Lisp objects are 16-byte
+aligned, the low four bits of the relocation addend store the pointer lowtag;
+the linker computes the base address while preserving the tag in place. This
+structure allows the same COFF file to function as the compiler's output, the
+static link-time input, and the dynamic FASL loader format without requiring an
+auxiliary metadata manifest.</p>
+
+<p>In DJOS, a FASL file is an AMD64 PE/COFF object file (<code>Machine = 0x8664</code>)
+rather than an interpreted bytecode or opcode stream. Compiled functions and
+heap literals are emitted directly into their final in-memory object
+representations across dedicated sections: <code>.ltext</code> for code components, <code>.lsym</code>
+for interned symbols, <code>.lfdefn</code> for function definitions, and
+<code>.ldata</code>/<code>.lrodata</code> for boxed data. Pointer references between objects and
+external dependencies are expressed entirely via standard COFF
+relocations&mdash;primarily <code>ADDR64</code> relocations where the stored addend carries the
+object's lowtag, and <code>REL32</code> relocations targeting <code>fdefn</code> entry slots for
+late-bound calls. A 64-byte <code>.lfasl</code> header prefixed to the file records ABI,
+feature, and object-layout hashes alongside a CRC-32 digest to enforce binary
+compatibility prior to section mapping.</p>
+
+<p>Loading a FASL is handled by an in-kernel linking loader that operates without
+an intermediate AST or bytecode interpreter. The loader allocates sections
+directly into their destination regions&mdash;mapping <code>.ltext</code>, <code>.lsym</code>, <code>.lfdefn</code>,
+and <code>.llayout</code> into immobile address space, and <code>.ldata</code> into dynamic generation
+0 or pseudo-static space&mdash;while registering GC card and pointer metadata from
+<code>.lgcmap</code>. Undefined external references are resolved against a global name
+index keyed by <code>(kind, name)</code>, after which relocations are patched in place
+under a GC critical section. Non-static initialization&mdash;such as global variable
+assignment, function binding to <code>fdefn</code> slots, layout registration, and
+arbitrary top-level thunk execution&mdash;is driven immediately after relocation by a
+minimal, stack-oriented <code>.linit</code> action stream referencing COFF symbol table
+indices. Multiple FASL files may also be concatenated into single bundle images
+demarcated by 16-byte <code>LFB1</code> frame headers.</p>
+
+<h2>Booting and cold loading</h2>
+
+<p>DJOS cold boot begins with the platform firmware (typically UEFI) transferring
+control to the boot kernel entry point in 64-bit long mode. The kernel
+normalizes the firmware-provided memory map into a sorted list of
+non-overlapping raw physical blocks, excluding the boot structures, the early
+stack, and any staged bundle payloads. It establishes a contiguous virtual Lisp
+arena mapped over these blocks with large pages where possible, allocating the
+static space, immobile space, and dynamic space below the 2 GiB limit to support
+32-bit relative and absolute addressing. Outside the arena in a dedicated boot
+heap, the kernel allocates the thread 0 control, binding, and alien stacks,
+initializes the card table to all-zero (marking every card dirty), and sets the
+fixed register invariants&mdash;notably <code>R12</code> for the card-table bias and <code>R13</code> for
+the thread descriptor&mdash;while keeping the garbage collector strictly inhibited.</p>
+
+<p>Cold loading proceeds using an embedded mini-loader to link the cold FASL
+bundle, which contains the minimal topologically sorted set of object
+primitives, symbol and package machinery, and loader infrastructure. The
+mini-loader places code and symbol definitions into immobile space and literals
+into static space, resolves external references against early hand-crafted
+static objects (such as <code>NIL</code>, <code>T</code>, and early bootstrap layouts), and applies
+in-place relocations while capturing root extents. A native action interpreter
+then executes the early <code>.linit</code> action stream, interning symbols into newly
+instantiated packages, populating <code>fdefn</code> entry points, and executing the first
+compiled Lisp thunks. Once this minimal runtime is established, GC roots are
+registered and the collector is enabled, permitting the newly installed full
+Lisp loader to ingest the warm FASL bundle and enter the system
+  toplevel.</p>
+
+<h2>Threads and scheduling</h2>
+
+  DJOS executes entirely in 64-bit ring 0 within a single shared virtual address
+space, eliminating user/kernel privilege boundaries and traditional system calls
+in favor of a continuation-passing <code>OS-API</code>. A schedulable kernel thread
+corresponds directly to a Lisp thread, represented by three disjoint structures:
+an ordinary Lisp <code>thread</code> instance in dynamic space, three stacks (conservative
+control, precise binding, and raw alien) allocated in boot memory outside the
+arena, and a fixed, page-aligned 32 KiB native thread block addressed directly
+by <code>R13</code>. The thread block header maintains inline bump-allocation pointers,
+pseudo-atomic flags (<code>PA_ACTIVE</code>/<code>PA_INTERRUPTED</code>), stack bounds, and a
+3,808-slot thread-local storage (TLS) area accessed via 8-byte offsets. Thread
+execution is preemptively scheduled across CPU cores using per-CPU priority run
+queues (32 priority levels, 10 ms round-robin slices driven by the local APIC
+timer) with work stealing, while synchronization primitives (<code>mutex</code>,
+<code>condition-variable</code>) are implemented on top of kernel-level <code>block</code>/<code>wake</code>
+queue primitives. Stop-the-world garbage collection coordinates with the
+scheduler by broadcasting <code>VEC_IPI_STOP</code> inter-processor interrupts; target CPUs
+save execution state into per-thread context records on dedicated IST interrupt
+stacks and park, deferring the stop if the thread is currently executing within
+an inline pseudo-atomic allocation sequence.</p>
+
+<p>Primitive OS functions and hardware management are written entirely in Lisp
+without an underlying C runtime or separate assembly toolchain. Low-level
+facilities are divided into two distinct strata: the runtime core (L1),
+implemented in the restricted, non-allocating <code>SYS-RAW</code> Lisp dialect using
+compiler intrinsics and the in-Lisp assembler (<code>SYS-ASM</code>), and high-level system
+services (L2/L3) implemented in standard Common Lisp. The runtime core manages
+CPU initialization (APIC/IOAPIC, GDT, IDT), page tables, context switching, and
+raw interrupt stubs, exposing entry points via a fixed static-space dispatch
+vector (<code>runtime_vector</code>). Interrupt handling enforces a strict discipline: raw
+L1 stubs acknowledge hardware and record state in static memory buffers without
+allocating or taking Lisp locks, while high-level work is deferred to the L2
+layer via thread interrupt flags (<code>PENDING_USER</code>) and dispatched at safe points
+when pseudo-atomic regions clear. Cleanups within <code>unwind-protect</code> automatically
+defer interrupts to guarantee atomic resource reclamation, while processor
+exceptions (such as divide-by-zero, page faults against stack guard pages, or
+<code>int3</code>/<code>ud2</code> trap markers) are intercepted by runtime stubs and translated
+directly into standard Lisp condition signals.</p>
+
+<h2>Toolchain</h2>
+
+<p>DJOS builds upon a unified, self-hosting compilation pipeline that targets
+native x86-64 machine code across all execution layers without relying on an
+external assembler or a C toolchain. At the base of the software stack lies
+**SYS-RAW**, a restricted, non-allocating dialect of Common Lisp designed
+specifically for the runtime core (L1), interrupt/trap handling, context
+switching, and the garbage collector itself. Enforced by the compiler under the
+<code>(sys-raw 1)</code> optimization policy, SYS-RAW rejects any operation requiring heap
+allocation, dynamic special binding, non-local exits, or generic function
+dispatch. In their place, it supplies unboxed machine types, volatile memory
+operations, and hardware intrinsics that lower directly into single instructions
+or short sequences (<i>e.g.</i>, <code>sys:cli</code>, <code>sys:cmpxchg</code>, <code>sys:rdmsr</code>). Shared state
+is handled via <code>defstatic</code> declarations mapping into immovable static space,
+while raw data structures defined via <code>define-raw-struct</code> provide unboxed memory
+accessors that establish the authoritative binary layout for thread blocks, CPU
+descriptors, and continuation records.</p>
+
+<p>The **COMPILER** operates on compilation units called components&mdash;mutually
+reachable sets of functions compiled into single code objects. Compilation
+proceeds through a multi-tier representation pipeline: source forms are first
+transformed into **IR1**, a continuation-passing flow graph that drives type
+inference, constraint propagation, loop optimization, and continuation analysis.
+A defining architectural feature is the compiler's native support for a
+continuation-passing service ABI (CPS) for operating system calls: syscalls
+declare explicit success and failure outcomes that lower to a stack-allocated
+continuation record (KREC) passed in register <code>R8</code>. In **IR2**, the graph maps
+onto Virtual Operations (VOPs) and Temporary Names (TNs), where the code
+generator selects register and stack representations, automatically inserts
+inline pseudo-atomic allocation sequences or card-marking write barriers, and
+applies greedy priority-based graph coloring to allocate general-purpose
+registers while observing dedicated invariants (such as reserving <code>R12</code> for the
+card table and <code>R13</code> for the thread descriptor).</p>
+
+<p>At the bottom of the toolchain, the compiler's backend and SYS-RAW naked
+functions emit instruction streams directly into **LAP** (the Lisp Assembly
+Program), an in-Lisp x86-64 assembler, disassembler, and COFF engine. LAP treats
+assembly programs strictly as Lisp s-expressions, employing keyword registers
+and canonical memory operand forms like <code>(@ (+ :rbp (* :rax 8) 32))</code> without
+requiring a separate text-based assembler syntax. LAP employs an iterative
+two-pass relaxation engine that optimizes branch displacements and immediates
+down to their shortest encodings, supplemented by a peephole optimizer that
+eliminates redundant moves and threads branch chains across basic blocks.
+Finally, LAP directly constructs spec-compliant AMD64 PE/COFF object files,
+packing compiled code into <code>.ltext</code> sections and emitting standard relocation
+records (<code>ADDR64</code>, <code>ADDR32</code>, <code>REL32</code>) alongside custom Lisp metadata. This
+allows the compiler output to be ingested interchangeably by host
+cross-compilation harnesses, the kernel's boot linker, or the runtime's dynamic
+FASL loader.</p>
+
+<h2>HAL and drivers</h2>
+
+  <p>The Hardware Abstraction Layer (**HAL**) serves as the minimal, non-allocating
+interface between physical x86-64 hardware and the portable operating system
+subsystems. Implemented in <code>SYS-RAW</code> and assembled via LAP, the HAL encapsulates
+all direct machine interactions&mdash;including CPU topology, MSRs, interrupt routing
+(xAPIC, x2APIC, and IOAPIC), time accounting (invariant TSC and LAPIC timers),
+port I/O, MMIO mapping via PAT, and DMA pool allocation. Rather than utilizing
+loadable modules, all platform back ends are compiled into the core image;
+during boot phases H0-H7, hardware discovery via ACPI tables, PCI configuration
+space (ECAM), and CPUID populates a static dispatch vector (<code>hal_ops</code>). Drivers
+and kernel subsystems interact with hardware strictly through these table
+entries or inlined <code>sys:</code> volatile intrinsics, ensuring that timing-critical and
+interrupt-context paths execute without dynamic allocation, special variable
+binding, or stack unwinding.</p>
+
+<p>The **DRIVERS** framework builds upon this substrate through an
+object-oriented model rooted in <code>OS::DEVICE-DRIVER</code> and <code>OS::DEVICE</code>. Drivers
+register static matching criteria against PCI IDs, device classes, or ACPI
+paths, with matching instances claimed via <code>PROBE</code> and <code>ATTACH</code> methods. To
+maintain garbage collector invariants in a single address space, the framework
+enforces a strict two-half execution model: the raw interrupt handler executes
+in <code>SYS-RAW</code> on dedicated interrupt stacks, performing only register
+acknowledgments, status recording, and descriptor retirement into unmovable
+static rings before invoking scheduler <code>wake</code> primitives. The deferred half
+executes within normal Lisp thread context, handling memory allocation, locking,
+and protocol logic. All hardware-visible resources&mdash;including MMIO register
+windows, DMA rings, scatter-gather lists, and request tracking tables&mdash;are pinned
+in static space or carved from the boot DMA pool, preventing the hardware from
+ever observing moving objects in the dynamic Lisp arena.</p>
+
+<p>Hardware failures and driver boundaries follow the toolchain's
+continuation-passing service (CPS) conventions, returning preallocated keyword
+outcome records (such as <code>:timeout</code>, <code>:device-error</code>, or <code>:dma-exhausted</code>)
+rather than signaling runtime conditions from raw code. Driver bring-up is
+phased to satisfy the cold-boot dependency chain: early console sinks (polled
+16550 UART and UEFI GOP linear framebuffers) and keyboard decoders (i8042 PS/2
+or Hyper-V synthetic VMBus channels) initialize first to expose the emergency
+logger and interactive listener. These are followed immediately by root
+block-device drivers&mdash;specifically modern <code>virtio-blk</code> for virtualized
+development, multi-queue <code>NVMe</code> for bare-metal systems, or <code>StorVSC</code> under
+Hyper-V&mdash;which expose uniform <code>READ-BLOCKS</code> and <code>WRITE-BLOCKS</code> interfaces. Once
+root storage and FAT32/LFS partition mounting are established, the system
+streams cold-load FASL files to construct the full Lisp environment,
+subsequently initializing secondary subsystems like <code>virtio-net</code>, <code>NetVSC</code>, and
+<code>xHCI</code> USB controllers.
+
+<h2>Compilers</h2>
+
+<p>DJOS includes a couple of compilers.  COMPILER.lisp is the M1 slice
+  of the DJOS cross-compiler.  THis compiles a fixnum-only subset
+  directly to LAP.</p>
+
+  <p>**CLC** (Common Lisp Compiler) is the native, self-hosting compiler for DJOS,
+compiling ANSI Common Lisp directly to x86-64 machine code packaged within
+standard PE/COFF object containers. Unlike minimal bootstrap interpreters or
+subset compilers, CLC implements full Common Lisp semantics: all ANSI special
+operators, complete ordinary lambda lists (including <code>&amp;optional</code>, <code>&amp;rest</code>,
+<code>&amp;key</code>, and <code>&amp;aux</code>), lexical and dynamic closures, multiple values, dynamically
+bound special variables, and non-local control transfers across function
+boundaries. The compiler operates without external dependencies, eliminating any
+requirement for an intermediate C runtime, GCC, or an external assembler.</p>
+
+<p>Compilation begins with an incremental toplevel processor conforming to ANSI
+<code>COMPILE-FILE</code> semantics, where macro definitions, package operations, and
+proclamations take immediate effect in the compile-time environment. Source
+forms are expanded through global and lexical macro environments before being
+lowered into an explicit Intermediate Representation (IR) tree consisting of
+structured node forms (such as <code>:bind</code>, <code>:mvbind</code>, <code>:closure</code>, <code>:block</code>,
+<code>:tagbody</code>, <code>:catch</code>, <code>:uwp</code>, and <code>:progv</code>). During conversion, lexical analysis
+computes variable lifetimes, capture sets, and mutation states. Variables that
+are both closed over by nested functions and modified via <code>SETQ</code> are
+automatically identified and boxed into heap-allocated value cells.</p>
+
+<p>CLC enforces a rigid x86-64 execution model designed around tagged descriptors
+and caller-saved registers. Arguments are pushed onto the control stack, and the
+target is invoked with <code>RAX</code> holding the function descriptor and <code>RCX</code> carrying
+the argument count as a tagged fixnum. Primary return values are delivered in
+<code>RDX</code> (transferred immediately to <code>RAX</code> by callers), with the return value count
+delivered in <code>RCX</code>; when multiple values exceed one, additional return values
+are staged in a 2 KiB thread-local buffer located inside the thread block at
+<code>R13</code>. Frame-replacing tail calls are recognized and emitted in tail positions,
+shifting new arguments over the current frame under the return address whenever
+no active dynamic bindings, dynamic stack allocations, or unwind entries
+intervene.</p>
+
+<p>Dynamic state and non-local control flow integrate directly with DJOS thread
+structures addressed via <code>R13</code>. Dynamically bound special variables allocate
+3-word stack frames linked into the thread's binding chain (<code>BINDING_SP</code> at
+offset <code>#x38</code>), swapping values directly into per-thread TLS slots allocated via
+a static-memory spinlock. Non-local exits (<code>RETURN-FROM</code>, <code>GO</code>, <code>THROW</code>) and
+<code>UNWIND-PROTECT</code> cleanups walk a linked 6-word unwind chain (<code>CATCH_BLOCK</code> at
+offset <code>#x50</code>), restoring bindings and adjusting stack frames dynamically. To
+maintain garbage collector safety, memory mutations and multi-instruction
+allocations execute within inline pseudo-atomic sequences (<code>PA_ACTIVE</code> flag in
+<code>R13</code>), and all heap stores emit write barriers marking GC cards via the biased
+card-table pointer pinned in <code>R12</code>.</p>
+
+<p>The backend transforms IR trees into LAP (Lisp Assembly Program)
+s-expressions, allocating stack slots and managing temporary variables relative
+to <code>RBP</code> or dynamically saved base pointers. Assembly and binary generation are
+handled entirely in Lisp by an embedded, portable x86-64 assembler
+(<code>clc-asm.lisp</code>). The assembler performs iterative branch relaxation over up to
+200 passes to minimize displacement sizes, resolving local jumps and calculating
+RIP-relative fixups. It directly serializes the instruction stream into
+spec-compliant PE/COFF object files containing <code>.text</code> sections, 18-byte symbol
+records, and 10-byte COFF relocation entries (<code>IMAGE_REL_AMD64_ADDR64</code>,
+<code>REL32</code>), omitting the need for external linking stages.</p>
+
+<p>Each compilation unit compiles into a single COFF member prefixed by an
+initialization entry point (<code>CLC-UNIT-name</code>). To ensure relocatability and
+prevent invalid heap pointers from freezing into compiled binaries, object
+literals and interned symbols are not stored as raw addresses; instead, each
+unit compiles a dedicated builder function that constructs a per-unit constant
+vector at load time via runtime interning primitives. Because CLC is written
+entirely in portable Common Lisp with an isolated front end, the identical
+source files run both as a cross-compiler on the host (under SBCL) and natively
+within the running DJOS kernel, where the system routinely recompiles its own
+multi-file source tree into byte-for-byte identical FASL bundles to achieve a
+  self-hosting fixed point.</p>
+                             
+<h2>Is it any good</h2>
+
+<p>In many ways, the code is impressive.  It boots lisp on the raw
+  metal.  It has a self-hosting compiler.</p>
+
+<p>But in other ways, the code is a mess.  There are two compilers,
+  there are two assemblers.  The code seems a bit schizophrenic, as if
+  it is trying to merge concepts from SBCL and Posix into a single
+  system.  There are magic constants all over the place, and I'm not
+  convinced that the documentation matches the code.</p>
+
+<p>I'm putting the code up on GitHub so that others can take a look at
+  it.  I'm not including disk images or a bootable kernel, because I
+  don't want to clutter the repository with large binary files, but I
+  believe you can build the kernel and boot it with what is
+  included. (if not, let me know and I'll upload a bootable image).</p>
+
+<p>The code boots under QEMU, both with and without hardware
+  acceleration.  It boots under Hyper-V.  I have not committed to a
+  bootable USB stick, but I don't think there is any reason it
+  wouldn't boot up without a hypervisor.</p>
+
+<p><i>Ceterum censeo Unixem esse delendam</i></p>

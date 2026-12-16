@@ -1,0 +1,367 @@
+<p>Working with WebSockets in Django has always been a bit cumbersome. You need several pieces that have to fit together: an ASGI application server (like Daphne), Channels as the WebSocket abstraction in Django, and a pub/sub backend (like Redis) so several processes can talk to each other. You also need a separate <code>routing.py</code> to declare the endpoints (<code>consumers</code>). And if you want presence (who is online), you have to reach for an external package. On top of that, Channels moves slowly because it lacks developers to maintain and update it. That is exactly why I decided to take a step forward.</p>
+<p>I built an all-in-one package called <a href="https://github.com/tanrax/django-asgi-realtime" rel="noopener noreferrer" target="_blank">django-asgi-realtime</a>. Good, pretty and cheap, as we say in Spain. Good because you don't need Channels, Daphne, Redis or a separate <code>routing.py</code>. Pretty because it is simple to use. And cheap because it uses fewer resources than the official stack, since it is built to take advantage of the newest features of Django and Python.</p>
+<p>If you are curious to see a website that uses it, this very blog runs on it! It is also the foundation of <a href="https://django-liveview.andros.dev/">Django LiveView</a> since <a href="https://django-liveview.andros.dev/updates/django-liveview-3/">version 3.0.0</a>, so I will keep supporting it for a long time.</p>
+<p>And so you can see first-hand how simple it is to work with, we are going to build a real-time chat with private messages, presence and rooms (groups or topics). I won't spend a single line on design, I need you focused on the functionality.</p>
+<p><img alt="The python room with ana and bob online, and the menu of rooms and private conversations" src="https://img.andros.dev/K9UG95RXc9BPP6oBKeln_uv-Pkw=/filters:format(avif):quality(85)/https://andros.dev/media/blog/2026/12/django-asgi-realtime-chat-final.png" /></p>
+<p>First let's see how the library works, and then how we build the chat.</p>
+<h2 id="blog-single-content__title--backlog" class="blog-single__content-title">Backlog</h2>
+<p>This is the journey of a message:</p>
+<pre class="mermaid">sequenceDiagram
+    participant A as Ana (realtime.js)
+    participant S as Django (topic chat:lobby)
+    participant B as Bob (realtime.js)
+
+    A->>S: publish {text}
+    S->>S: receive() validates the message
+    S-->>A: broadcast {name, text}
+    S-->>B: broadcast {name, text}</pre>
+<p>Ana publishes, Django decides whether the message is valid and delivers it to everyone subscribed to the room, Ana included. <code>realtime.js</code> is a JavaScript library that ships with <code>django-asgi-realtime</code>. It takes care of opening the connection, reconnecting when it drops, recovering missed messages and keeping the presence list up to date. You don't need to write your own WebSocket client, although you could if you wanted to.</p>
+<p>A topic is a named channel, like <code>chat:lobby</code>. Each topic has its own authorization, validation and presence logic. You can have as many topics as you like, and a single connection can subscribe to several of them at once (up to 100) through the same WebSocket endpoint. For example, one topic for each chat room, or one just to talk to a specific user.</p>
+<p>With the concepts clear, let's build the project.</p>
+<h2 id="blog-single-content__title--setting-up-the-project" class="blog-single__content-title">Setting up the project</h2>
+<p>You need Python 3.12 or later, Django 6.1 or later and django-asgi-realtime 1.2.0 or later. I will use <code>uv</code>, but <code>pip</code> works just as well.</p>
+<pre class="highlight"><code class="language-sh">mkdir chat-tutorial
+cd chat-tutorial
+uv init --bare
+uv add "django-asgi-realtime[server]"
+uv run django-admin startproject project .
+uv run python manage.py startapp chat
+uv run python manage.py migrate</code></pre>
+<p>The <code>server</code> extra installs Uvicorn. Thanks to it, the usual <code>runserver</code> already serves WebSockets.</p>
+<p>The structure looks like this:</p>
+<ul>
+<li><strong>chat-tutorial</strong><ul>
+<li>manage.py</li>
+<li><strong>project</strong><ul>
+<li>settings.py</li>
+<li>asgi.py</li>
+<li>urls.py</li>
+</ul>
+</li>
+<li><strong>chat</strong><ul>
+<li>realtime.py: The chat rooms.</li>
+<li>views.py</li>
+<li><strong>templates</strong><ul>
+<li><strong>chat</strong><ul>
+<li>index.html: The page with the JavaScript.</li>
+</ul>
+</li>
+<li><strong>registration</strong><ul>
+<li>login.html: The login form.</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<p>Add both apps to <code>INSTALLED_APPS</code>. The order matters: <code>django_asgi_realtime</code> must come before <code>django.contrib.staticfiles</code>, so its <code>runserver</code> overrides Django's.</p>
+<pre class="highlight"><code class="language-python"># project/settings.py
+INSTALLED_APPS = [
+    "django_asgi_realtime",
+    "chat",
+    "django.contrib.admin",
+    # ...
+    "django.contrib.staticfiles",
+]</code></pre>
+<p>And replace the ASGI application with the library's.</p>
+<pre class="highlight"><code class="language-python"># project/asgi.py
+import os
+
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "project.settings")
+
+from django_asgi_realtime.asgi import get_asgi_application  # noqa: E402
+
+application = get_asgi_application()</code></pre>
+<p>The default pub/sub backend lives in memory. Let's switch it to SQLite.</p>
+<pre class="highlight"><code class="language-python"># project/settings.py
+PUBSUB = {
+    "default": {
+        "BACKEND": "django_asgi_realtime.pubsub.backends.sqlite.SQLitePubSub",
+        "LOCATION": BASE_DIR / "pubsub.sqlite3",
+    }
+}</code></pre>
+<p>The pub/sub delivers the messages, and it also keeps a history in case they need to be recovered. When Django publishes to a topic, the pub/sub hands it to every subscribed connection. If you have worked with <code>CACHES</code>, it is exactly the same: an alias, a backend and its location. The library creates the <code>pubsub.sqlite3</code> file on its own the first time it needs it, without <code>migrate</code>. Since it is a temporary database just for messages, add it to your <code>.gitignore</code>.</p>
+<p>We are ready.</p>
+<h2 id="blog-single-content__title--rooms-one-topic-per-room" class="blog-single__content-title">Rooms: one topic per room</h2>
+<p>Topics are declared in a <code>realtime.py</code> module inside any app. Django imports it on its own at startup, just like it does with <code>admin.py</code>.</p>
+<pre class="highlight"><code class="language-python"># chat/realtime.py
+from django.core.exceptions import PermissionDenied
+from django_asgi_realtime.topics import Topic, register
+
+ROOMS = ["lobby", "python", "django"]
+
+
+@register
+class ChatRoom(Topic):
+    pattern = "chat:&lt;slug:room&gt;"
+    presence = True
+
+    async def authorize(self, user, topic, params):
+        return user.is_authenticated and params["room"] in ROOMS
+
+    async def receive(self, user, topic, params, data):
+        text = str(data.get("text", "")).strip()[:500]
+        if not text:
+            raise PermissionDenied
+        await self.broadcast(topic, {"name": user.get_username(), "text": text})</code></pre>
+<p>Let's go step by step:</p>
+<ul>
+<li><strong><code>pattern</code></strong>: The topic name, with the same converters as <code>urls.py</code>. <code>chat:&lt;slug:room&gt;</code> accepts <code>chat:lobby</code>, <code>chat:python</code> or <code>chat:django</code>. The value arrives in <code>params["room"]</code>.</li>
+<li><strong><code>presence = True</code></strong>: The library keeps track of who is subscribed and tells everyone when someone joins or leaves.</li>
+<li><strong><code>authorize()</code></strong>: Can this user come in? By default the answer is no. Secure by default, you have to open the door yourself. Here any logged-in user can enter, but only the rooms in <code>ROOMS</code>.</li>
+<li><strong><code>receive()</code></strong>: Runs when a client publishes. We validate the text and deliver it with <code>broadcast()</code>. If you raise <code>PermissionDenied</code>, the client gets an error and nobody else sees the message.</li>
+</ul>
+<p>The name is not sent by the client, but set by the server with <code>user.get_username()</code>. Nobody can impersonate anyone else, because the Django session travels with the WebSocket.</p>
+<p>On the other hand, <code>self.broadcast(topic, ...)</code>, despite appearances, does not send to everyone connected, only to those <strong>subscribed to that topic</strong>. If Ana writes in <code>#python</code>, Eva doesn't find out if she is in <code>#django</code>.</p>
+<pre class="mermaid">flowchart LR
+    A["Ana publishes to chat:python"] --> R["receive()"]
+    R -- "broadcast('chat:python')" --> P[("Pub/sub")]
+    P --> A2["Ana (chat:python)"]
+    P --> B["Bob (chat:python)"]
+    P -. "not subscribed" .-x E["Eva (chat:django)"]</pre>
+<p>Each room is a topic, and each private conversation is another topic. Everything works with topics!</p>
+<h2 id="blog-single-content__title--urls-and-views" class="blog-single__content-title">URLs and views</h2>
+<p>The WebSocket endpoint is just another route in <code>urls.py</code>, like any view.</p>
+<p>We also add Django's login, which already brings everything related to authentication. We will need it to tell users apart in the conversations.</p>
+<pre class="highlight"><code class="language-python"># project/urls.py
+from django.urls import include, path
+from django_asgi_realtime.multiplex import endpoint
+
+from chat import views
+
+urlpatterns = [
+    path("", views.room, name="index"),
+    path("room/&lt;slug:room&gt;/", views.room, name="room"),
+    path("accounts/", include("django.contrib.auth.urls")),
+    path("realtime/", endpoint),
+]</code></pre>
+<p>Now the view.</p>
+<pre class="highlight"><code class="language-python"># chat/views.py
+from django.contrib.auth.decorators import login_required
+from django.http import Http404
+from django.shortcuts import render
+
+from .realtime import ROOMS
+
+
+@login_required
+def room(request, room="lobby"):
+    if room not in ROOMS:
+        raise Http404
+    return render(
+        request,
+        "chat/index.html",
+        {"title": f"#{room}", "topic": f"chat:{room}", "rooms": ROOMS},
+    )</code></pre>
+<p>The view checks that the room exists and passes the template the title, the topic to subscribe to and the list of rooms for the menu.</p>
+<p>For the login, a minimal template is enough.</p>
+<pre class="highlight"><code class="language-html">&lt;!-- chat/templates/registration/login.html --&gt;
+&lt;form method="post"&gt;
+    {% csrf_token %}
+    {{ form }}
+    &lt;button&gt;Log in&lt;/button&gt;
+&lt;/form&gt;</code></pre>
+<p>And we decide where to go after logging in:</p>
+<pre class="highlight"><code class="language-python"># project/settings.py
+LOGIN_REDIRECT_URL = "/"</code></pre>
+<p>Let's jump to the browser.</p>
+<h2 id="blog-single-content__title--client" class="blog-single__content-title">Client</h2>
+<p>The library serves <code>realtime.js</code> as just another static file. No dependencies, no npm and nothing to build: a JavaScript module you import as is.</p>
+<pre class="highlight"><code class="language-html">&lt;!-- chat/templates/chat/index.html --&gt;
+{% load static %}
+&lt;!doctype html&gt;
+&lt;html lang="en"&gt;
+&lt;head&gt;
+    &lt;meta charset="utf-8"&gt;
+    &lt;title&gt;Chat&lt;/title&gt;
+&lt;/head&gt;
+&lt;body&gt;
+    &lt;h1&gt;{{ title }}&lt;/h1&gt;
+    &lt;nav&gt;
+        {% for room in rooms %}
+            &lt;a href="{% url 'room' room %}"&gt;#{{ room }}&lt;/a&gt;
+        {% endfor %}
+    &lt;/nav&gt;
+    &lt;p id="online"&gt;Connecting...&lt;/p&gt;
+    &lt;ul id="messages"&gt;&lt;/ul&gt;
+    &lt;form id="form"&gt;
+        &lt;input id="text" autocomplete="off" placeholder="Write a message" required&gt;
+        &lt;button&gt;Send&lt;/button&gt;
+    &lt;/form&gt;
+
+    {{ topic|json_script:"topic" }}
+    &lt;script type="module"&gt;
+        import { Realtime } from "{% static 'django_asgi_realtime/realtime.js' %}";
+
+        const topic = JSON.parse(document.querySelector("#topic").textContent);
+        const messages = document.querySelector("#messages");
+        const online = document.querySelector("#online");
+        const form = document.querySelector("#form");
+        const text = document.querySelector("#text");
+
+        const realtime = new Realtime("/realtime/");
+
+        const chat = realtime.subscribe(topic, {
+            onMessage: (data) =&gt; {
+                const item = document.createElement("li");
+                item.textContent = `${data.name}: ${data.text}`;
+                messages.append(item);
+            },
+            onPresence: (users) =&gt; {
+                const names = users.map((user) =&gt; user.metas[0].username);
+                online.textContent = `Online: ${names.join(", ")}`;
+            },
+        });
+
+        form.addEventListener("submit", async (event) =&gt; {
+            event.preventDefault();
+            await chat.publish({ text: text.value });
+            text.value = "";
+        });
+    &lt;/script&gt;
+&lt;/body&gt;
+&lt;/html&gt;</code></pre>
+<p>The most important parts:</p>
+<ul>
+<li><strong><code>json_script</code></strong>: Passes the topic from the view to JavaScript safely. The template doesn't know which room it is in: the view tells it.</li>
+<li><strong><code>new Realtime(url)</code></strong>: Opens the connection to the endpoint.</li>
+<li><strong><code>realtime.subscribe(topic, handlers)</code></strong>: Subscribes to the room. If <code>authorize()</code> said no, <code>onError</code> would be called.</li>
+<li><strong><code>onMessage</code></strong>: Receives every message delivered by <code>broadcast()</code>, already parsed from JSON.</li>
+<li><strong><code>chat.publish(data)</code></strong>: Sends a message to the topic, which ends up in <code>receive()</code>. It returns a promise: it resolves when the server accepts it and rejects if it raises <code>PermissionDenied</code>.</li>
+<li><strong><code>onPresence</code></strong>: Receives the list of users every time someone joins or leaves. Each user comes with their <code>metas</code>, one per tab or device, with their <code>username</code>.</li>
+</ul>
+<p>Time to try it.</p>
+<h2 id="blog-single-content__title--launching" class="blog-single__content-title">Launching</h2>
+<p>Create three users to play with:</p>
+<pre class="highlight"><code class="language-sh">uv run python manage.py shell -c "
+from django.contrib.auth.models import User
+for name in ('ana', 'bob', 'eva'):
+    User.objects.create_user(name, password='chat1234')
+"</code></pre>
+<p>Start the development server.</p>
+<pre class="highlight"><code class="language-sh">uv run python manage.py runserver</code></pre>
+<p>Open <code>http://127.0.0.1:8000/</code> in two windows, one of them in private mode. Log in as <code>ana</code> in one and, for example, as <code>bob</code> in the other. Both land in <code>#lobby</code> right away.</p>
+<p>You can start writing now. You will see the message show up in both windows instantly.</p>
+<p><img alt="The lobby room with ana and bob online" src="https://img.andros.dev/74hzYB5862eLuiuVo9c5JUJIgTU=/filters:format(avif):quality(85)/https://andros.dev/media/blog/2026/12/django-asgi-realtime-chat.png" /></p>
+<p>Now open a third window (another browser or profile) as <code>eva</code> and go to <code>#python</code>. Ana and Bob keep talking in <code>#lobby</code>, but Eva doesn't hear a thing! The separation by topics works perfectly.</p>
+<p>Close a window and you will see that user disappear from the online list.</p>
+<p>Finally, stop the server with <code>Ctrl+C</code> and start it again. Don't reload the page. The client reconnects on its own.</p>
+<p>That is what I mean when I say <code>realtime.js</code> does all the dirty work for you:</p>
+<ul>
+<li><strong>Reconnecting</strong> with exponential backoff and jitter. If you restart the server with a thousand people connected, they don't all come back in the same second.</li>
+<li><strong>Recovering missed messages</strong>. When it reconnects, it sends the id of the last message it saw and the server replays what it missed. If it can't (too many, or already deleted), it calls <code>onGap</code> so you can reload the state.</li>
+<li><strong>Pinging</strong>. A dead connection is detected and reopened.</li>
+<li><strong>Matching replies to requests</strong>.</li>
+<li><strong>Keeping the presence list</strong> up to date, applying joins and leaves.</li>
+</ul>
+<p>You can find out when the connection drops and comes back, for example to warn the user:</p>
+<pre class="highlight"><code class="language-js">realtime
+    .on("open", () =&gt; form.hidden = false)
+    .on("close", () =&gt; form.hidden = true);</code></pre>
+<p>And handle the errors of a rejected message:</p>
+<pre class="highlight"><code class="language-js">try {
+    await chat.publish({ text: text.value });
+} catch (error) {
+    console.warn(error.reason); // "forbidden", "timeout", "disconnected"...
+}</code></pre>
+<p>But if it doesn't convince you, just connect to the endpoint with <code>new WebSocket()</code> and speak its protocol yourself: a few simple JSON messages, documented in the README.</p>
+<h2 id="blog-single-content__title--private-rooms" class="blog-single__content-title">Private rooms</h2>
+<p>As I mentioned before, a private room is just another topic. The only difference is who we let in.</p>
+<p>The topic name carries the ids of both users, sorted from lowest to highest: <code>private:1:2</code>. That way Ana and Bob compute the same name, no matter who opens the conversation.</p>
+<pre class="highlight"><code class="language-python"># chat/realtime.py
+@register
+class PrivateRoom(ChatRoom):
+    pattern = "private:&lt;int:first&gt;:&lt;int:second&gt;"
+
+    async def authorize(self, user, topic, params):
+        return user.is_authenticated and user.pk in (params["first"], params["second"])</code></pre>
+<p>It inherits from <code>ChatRoom</code>, so it reuses <code>receive()</code> and presence. Only the <code>pattern</code> and <code>authorize()</code> change: you get in if your id is one of the two.</p>
+<p>That <code>authorize()</code> is what makes the room private. Nobody else can get in, even if they know the topic name.</p>
+<p>Now the view. It computes the topic from the user you want to talk to. Since both views render the same template, we extract a shared function that also passes the list of users to the menu.</p>
+<pre class="highlight"><code class="language-python"># chat/views.py
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth.models import User
+from django.http import Http404
+from django.shortcuts import get_object_or_404, render
+
+from .realtime import ROOMS
+
+
+def render_chat(request, title, topic):
+    return render(
+        request,
+        "chat/index.html",
+        {
+            "title": title,
+            "topic": topic,
+            "rooms": ROOMS,
+            "users": User.objects.exclude(pk=request.user.pk),
+        },
+    )
+
+
+@login_required
+def room(request, room="lobby"):
+    if room not in ROOMS:
+        raise Http404
+    return render_chat(request, f"#{room}", f"chat:{room}")
+
+
+@login_required
+def private(request, username):
+    other = get_object_or_404(User, username=username)
+    first, second = sorted([request.user.pk, other.pk])
+    return render_chat(request, f"@{other.username}", f"private:{first}:{second}")</code></pre>
+<p>Its URL:</p>
+<pre class="highlight"><code class="language-python"># project/urls.py
+urlpatterns = [
+    # ...
+    path("private/&lt;str:username&gt;/", views.private, name="private"),
+]</code></pre>
+<p>And in the template, one link per user inside the <code>&lt;nav&gt;</code>:</p>
+<pre class="highlight"><code class="language-html">{% for user in users %}
+    &lt;a href="{% url 'private' user.username %}"&gt;@{{ user.username }}&lt;/a&gt;
+{% endfor %}</code></pre>
+<p>The JavaScript doesn't change. It keeps subscribing to the topic the view gives it (<code>private:1:2</code> in this case).</p>
+<p>Now log in as <code>ana</code> at <code>/private/bob/</code> and as <code>bob</code> at <code>/private/ana/</code>. Both are in <code>private:1:2</code>. Presence also tells you whether the other person is online. Awesome!</p>
+<p><img alt="Private conversation between ana and bob" src="https://img.andros.dev/SgCgZldxUZJ8225FgEXzTTsSKn0=/filters:format(avif):quality(85)/https://andros.dev/media/blog/2026/12/django-asgi-realtime-chat-private.png" /></p>
+<p>In short, who gets a message depends on where you publish it:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>You publish to</th>
+<th>Who receives it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>chat:python</code></td>
+<td>Subscribers of <code>#python</code></td>
+</tr>
+<tr>
+<td><code>chat:django</code></td>
+<td>Subscribers of <code>#django</code></td>
+</tr>
+<tr>
+<td><code>private:1:2</code></td>
+<td>Only users 1 and 2</td>
+</tr>
+</tbody>
+</table>
+</div><h2 id="blog-single-content__title--final-notes" class="blog-single__content-title">Final notes</h2>
+<p>I hope the example made it clear how the library works and how simple it is to work with.</p>
+<p>I invite you to read the documentation, since there are other useful parts I haven't covered, such as:</p>
+<ul>
+<li>Publishing from anywhere with <code>publish()</code>: views, commands or tasks.</li>
+<li>Recovering messages.</li>
+<li>Other pub/sub backends, like PostgreSQL or Redis.</li>
+<li>Per-connection limits.</li>
+<li>Monitoring and signals.</li>
+<li>Living alongside Channels, in case you want to migrate step by step or use it in a project that already has it.</li>
+</ul>
+<p>The full code of this chat is in <a href="https://github.com/tanrax/django-asgi-realtime-demo-chat" rel="noopener noreferrer" target="_blank">django-asgi-realtime-demo-chat</a>.</p>
+<p>Try to go beyond the demo and explore other real-time ideas: notifications, dashboards that update themselves or a multiplayer game. Change the topic and you change the application.</p>
+<p>Good luck!</p><hr><p>Help me keep writing Every coffee gives me a push toward the next article. <a href="https://ko-fi.com/W7W02LB83">Sure, it's on me!</a></p><p>Send an email to <a href="mailto:comment+article-877489ba@andros.dev" class="link">comment+article-877489ba@andros.dev</a> to leave a comment. The subject will be ignored.</p>

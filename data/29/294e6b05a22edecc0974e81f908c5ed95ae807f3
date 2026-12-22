@@ -1,0 +1,120 @@
+<p>
+During <a href="https://www.youtube.com/watch?v=kRyERdvDmS8">OrgDevMeetup</a> last weekend, Ihor Radchenko (Org Mode) and Bob Weiner (Hyperbole) talked about how it might make sense to have a common library, since Org and Hyperbole approach the same problem in different ways. I wanted to write about my understanding of contextual actions in Emacs to see if sketching out what's there can help us more clearly see how to bring things together. Ihor and Bob probably already know all this stuff already, but hey, it'll help me figure things out, and maybe it can help others start thinking about it or suggesting other examples. :)
+</p>
+
+<p>
+<a href="https://youtu.be/kRyERdvDmS8?t=12204&end=12277">OrgDevMeetup on Sat, December 19, 2026 - YouTube</a>
+</p>
+<blockquote>
+<p>
+<span class="media-time" data-start="12204.000">03:23:24</span>: Bob: Part of what Hyperbole does is wrap other systems to the same, you know, just use the action key in Org Mode, for example. [Ihor]: I think from Org development point of view, I mean, the approach Hyperbole architecturally is interesting. &hellip; But from an architectural perspective, it would be nice if Hyperbole has like some kind of generalizable library following links or searching something that Org Mode can reuse. If we can somehow have libraries that both Hyperbole and Org use, how to define a link&hellip; You need to find some way to follow it, you need to find some way like to display it, customize it.
+</p>
+</blockquote>
+
+<p>
+In Emacs, I often want to be able to do something with the specific thing at point. This is more useful than just universal keyboard shortcuts because:
+</p>
+
+<ul class="org-ul">
+<li>it's convenient to be able to press one consistent keyboard shortcut to do the most common action I want to do with a thing, such as play a video</li>
+<li>it's hard to remember lots of commands or keyboard shortcuts, so it's great to be able to narrow things down to a menu of commands I typically use with a thing</li>
+</ul>
+
+<p>
+<a href="https://www.google.com/search?client=firefox-b-d&amp;q=org+mode+latex+headings+font&amp;fbs=ADc_l-aN0CWEZBOHjofHoaMMDiKpaEWjvZ2Py1XXV8d8KvlI3o6iwGk6Iv1tRbZIBNIVs-4YWYcW4druNLL4RhbEwVNo2apxTkON0plXz3eP6WS2lh-mQA1E0A7X4sfB9d9il7bi8jPst3reWxaajBCvbiYgi68gvN4v048oKz5q5po8i2FPIMAMXbgfmXo1gljs3WmCz0oy1fXHy3DZjK3DQglZBGfNLA&amp;ved=2ahUKEwiGkonluveTAxVvmIkEHYaCB1EQ0NsOegQIAxAB&amp;aep=10&amp;ntc=1&amp;mstk=AUtExfADSnBoTFYQ58dVQkXN_aQXZ4L6a65crdz5xGvv-LQZ7bJLh99McEtJ-uv_j1VFl0oYdE4wRTcNNxl-eMnQVnr-63y1q6HG4De5ZDLmvR5F84hE-4X-ZOaE9RoUxDSLQJKq1nl9jsvoX81tnFr-2du_z3uLg8SDVLgniyUmyaqe010ABm-KtUB3t0W83CmZeCPpLBQqdF9cwUE3cblpc0zHVYUKleqjJZd8yVNwPSlF90GhEu-lpUywNYju2RCDGt2YfbWxIpRLt1gvhmXPjeyTJ7juzYdbBqs7DDr-fowll0gdMvBxLLqWShgLf3mA9jwjlBanCRPfbw&amp;csuir=1&amp;mtid=YYHjae2JD-z9ptQP2LbOyA0&amp;lns_mode=cvst&amp;atvm=2&amp;udm=50">Org Mode</a> custom links, speed commands, and C-c C-c; <a href="https://www.gnu.org/software/hyperbole/">Hyperbole</a> explicit and <a href="https://www.chiply.dev/post-hyperbole-implicit-buttons">implicit buttons</a>; <a href="https://github.com/oantolin/embark">Embark</a> finders and embark-act; <a href="https://github.com/jyp/cmap/blob/main/cmap.el">cmap</a> keymaps; and <a href="https://github.com/kickingvegas/anju/blob/main/lisp/anju-context-menu.el">Anju</a> mouse context menus all touch on the same problem: how to make it easier to do something with the thing at point. (Which incidentally calls to mind a built-in library, <a href="https://github.com/emacs-mirror/emacs/blob/master/lisp/thingatpt.el">thingatpt</a>, but that library focuses on just getting the bounds of the specified type of thing.) I use lots of custom Org mode link types and Embark target finders. I don't know Hyperbole, Cmap, and Anju as much, so some of these notes are based on trying to figure out the source code. Please feel free to correct me!
+</p>
+
+<p>
+Here's how the packages are similar and how they're different:
+</p>
+
+<ul class="org-ul">
+<li><b>Defining targets and actions</b>
+<ul class="org-ul">
+<li><b>Embark</b>: Add a function to <code>embark-target-finders</code> that returns either <code>(TYPE . TARGET)</code>, <code>(TYPE TARGET START . END)</code>, or a list of targets. Then add the type and keymap to <code>embark-keymap-alist</code>, and add keys to the keymap.</li>
+<li><b>Org Mode</b>: Use <code>org-link-set-parameters</code> to set the protocol and link properties. Add to <code>org-speed-commands</code> if you want to add more actions for headings. To modify the behavior of <code>C-c C-c</code>, add to <code>org-ctrl-c-ctrl-c-hook</code>.</li>
+<li><b>cmap</b>: Add a function to <code>cmap-targets</code> that returns <code>(KEYMAP-SYMBOL . TARGET)</code>. <code>TARGET</code> will be passed to the functions in <code>KEYMAP-SYMBOL</code>.</li>
+<li><b>Hyperbole</b>: Use <code>defil</code> to define an implicit button link type based on <code>START-DELIM</code>, <code>END-DELIM</code>, <code>TEXT-REGEXP</code>, and <code>LINK-EXPR</code>. <code>LINK-EXPR</code> is where you'd set the action to take or the URL to open when the user presses <code>M-RET</code> (<code>action-key</code>). <code>defil</code> is more flexible than <code>defal</code>, which is for action links within <code>&lt;...&gt;</code>. You can define additional contextual actions by adding them to <code>hkey-alist</code>, which is a list of the form <code>(PREDICATE-FORM . (ACTION-KEY-FORM . ASSIST-KEY-FORM))</code>. <code>hmouse-alist</code> defines more predicates and functions for mouse keys.</li>
+<li><b>Anju</b>: Add functions to <code>context-menu-functions</code>.</li>
+</ul></li>
+<li><b>Recognizing targets</b>
+<ul class="org-ul">
+<li><b>Embark</b> is the most generic. It evaluates all the <code>embark-target-finders</code> functions and returns all the results. I like this because it lets me interactively change the scope of the matching target. For example, I sometimes don't want to act on the Org mode source block, I want to act on the subtree that encloses it. With Embark, I call <code>embark-act</code> repeatedly to cycle through the different possible targets at point until the prompt shows that I'm acting on the scope that I want. Targets are evaluated only when you call <code>embark-act</code>.</li>
+<li><b>cmap</b> is similar to just the context-specific actions of embark, focusing on regular buffers instead of the minibuffer. <code>cmap-cmap</code> evaluates all the functions in <code>cmap-targets</code> and combines the resulting keymaps.</li>
+<li><b>Hyperbole</b> evaluates all the implicit buttons' regular expressions and returns the first-defined one that matches. Using regular expressions makes it easy to define something that matches existing text (ex: issue numbers like #27) instead of adding special markup to your files. Targets are evaluated only when you call <code>M-RET</code> (<code>hkey-either</code>).</li>
+<li><b>Org Mode</b> is the most specific. Links should match <code>org-link-any-re</code>, which includes bracketed or bare links, and it's built out of the protocols declared in <code>org-link-parameters</code>. That means you generally need to have special markup for links (mostly protocol:path). Targets are identified during fontification and again during <code>org-open-at-point</code>, which has a long <code>cond</code> checking various element types, and if we're at a link, it calls <code>org-link-open</code>. Other types of contextual targets like headings/items, source blocks, radio targets, footnote references, tables, etc. for C-c C-c are detected by lots of conditions in <code>org-ctrl-c-ctrl-c</code> and <code>org-self-insert-command</code>.</li>
+<li><b>Anju</b> uses hooks to set up menus, and the menus do further contextualization by using <code>:visible</code> with functions like <code>anju-point-on-lambda-p</code> and <code>anju-point-in-ertdeftest-p</code> to control the visibility of items. Some functions have conditions that check things like <code>(not (anju-at-org-table-p))</code> to control menu item visibility.</li>
+</ul></li>
+<li><b>Acting on targets</b>
+<ul class="org-ul">
+<li><b>Org Mode</b>: One action: custom links specify one action with <code>:follow</code> in <code>org-link-set-parameters</code>.</li>
+<li><b>Hyperbole</b>: Two actions: <code>hkey-either</code> (<code>M-RET</code>) runs <code>action-key</code> or <code>assist-key</code> depending on <code>C-u</code>. <code>action-key</code> calls <code>hkey-execute</code>, which evaluates the action key form for the first non-nil predicate in <code>hkey-alist</code> (or the second one if called with C-u).</li>
+<li><b>Anju</b>: Multiple actions in a mouse-based context menu.</li>
+<li><b>Cmap</b>: Multiple actions in a combined keymap.</li>
+<li><b>Embark</b>: Multiple keymaps with multiple actions: you can cycle through the different keymaps with <code>embark-act</code>.</li>
+</ul></li>
+<li><b>Export</b>
+<ul class="org-ul">
+<li><b>Org Mode</b>: <code>:export</code> in <code>org-link-set-parameters</code> specifies a function to use for export. You can export it different ways depending on the format.</li>
+</ul></li>
+<li><b>Overriding the display of targets in the buffer</b>
+<ul class="org-ul">
+<li><b>Org Mode</b>: <code>:preview</code> in <code>org-link-set-parameters</code> specifies a function to use for in-buffer previews.</li>
+</ul></li>
+<li><b>Help</b>
+<ul class="org-ul">
+<li><b>Hyperbole</b>: <code>hkey-help</code></li>
+<li><b>Embark</b>: Can show which-key for the different keymaps</li>
+</ul></li>
+</ul>
+
+<p>
+My overall impressions:
+</p>
+
+<ul class="org-ul">
+<li><b>Org</b>: I use the <code>:follow</code> and <code>:export</code> capabilities of Org Mode links a lot. I'm not particularly keen on the way that Org Mode has long cond forms in some of its functions like <code>org-ctrl-c-ctrl-c</code>, since it makes it difficult to modify a small piece of the behavior inside the function. I assume there's probably some kind of performance reason it's that way instead of using something like <code>run-hook-with-args-until-success</code> and a list of functions. I usually reach for Org Mode first if I want to define something that has a custom action, especially if I want to export it. As for the other types of things one can define context-sensitive actions on in Org Mode, I have a few speed commands for headings because they're straightforward to set, but I haven't tried modifying <code>C-c C-c</code> or <code>M-RET</code> because it feels conceptually complicated.</li>
+<li><b>Embark</b>: I like the flexibility of Embark, although it does take more steps to set things up: define the target finder, define the keymap, add the keymap to the alist. I also find myself sometimes having to read the target identifiers when I cycle through a bunch of different targets, which probably means I need to think about the order of items in my <code>embark-target-finders</code> to optimize it for the ones I use a lot. The idea of default action can be handled by consistent keybindings, like setting <code>RET</code> and <code>M-RET</code> to something sensible for different targets. I use Embark when I want to add additional actions to an Org thing, like converting a timestamp to different time zones or copying a source block with or without its wrapper. I also use Embark when I want to work with different overlapping scopes.</li>
+<li><b>Hyperbole</b>: I'm tempted by the implicit links of Hyperbole and the ease of defining regular expression matches. Since <code>hyperbole-mode</code> tries to keep <code>M-RET</code> working in Org Mode (Hyperbole-specific handling only for buttons and Org links), that might be something I can try without needing to find space for another keyboard shortcut. I had some issues with <code>M-x package-install hyperbole</code>; it worked only after I installed a recent version of denote. Now man(1) is an implicit button that I can open with M-RET, nice, but something is wrong with my <code>C-w</code> because of <code>(void-function hui:original-kill-region)</code>, which is less nice. So it's interesting, but I run into problems with my particular setup.</li>
+<li><b>Cmap</b>: Cmap feels like a subset of Embark and I use the Embark minibuffer features from time to time, so I use Embark instead of Cmap.</li>
+<li><b>Anju</b>: I don't use mouse menus much because of <a href="https://en.wikipedia.org/wiki/Fitts%27s_law">Fitt's Law</a>, but I'm glad people have more options for discoverability. I think the functions that take position into account might be interesting (ex: splitting windows at a specific point).</li>
+<li><b>Thingatpt</b>: This only cares about bounds; the other packages tend to parse things to add more smarts to it.</li>
+</ul>
+
+<p>
+Between the extra indirection of <code>embark-target-finders</code> (finder, target, keymap) and the <code>predicate action1 action2</code> mapping of <code>hkey-alist</code>, I think Embark's approach is more flexible because it also lets us map things like minibuffer prompt categories to targets. So it's a bit more work to set up, but I think it would be more flexible.
+</p>
+
+<p>
+If we imagine bringing things closer together&hellip;
+</p>
+
+<ul class="org-ul">
+<li>Embark already has lots of Org targets</li>
+<li>I wonder if Org Mode could have more target finders or predicate alists for org-open-at-point, C-c C-c, and M-RET.</li>
+<li>The idea of M-RET from Hyperbole could be applied to calling whatever is bound to RET in the keymap for the first matching Embark target</li>
+<li>Maybe the finders could be extracted into core, something like cmap or that part of Embark, and then there could be a defil-type way to define a regular expression matcher?</li>
+</ul>
+
+<p>
+Links:
+</p>
+
+<ul class="org-ul">
+<li><a href="https://www.google.com/search?client=firefox-b-d&amp;q=org+mode+latex+headings+font&amp;fbs=ADc_l-aN0CWEZBOHjofHoaMMDiKpaEWjvZ2Py1XXV8d8KvlI3o6iwGk6Iv1tRbZIBNIVs-4YWYcW4druNLL4RhbEwVNo2apxTkON0plXz3eP6WS2lh-mQA1E0A7X4sfB9d9il7bi8jPst3reWxaajBCvbiYgi68gvN4v048oKz5q5po8i2FPIMAMXbgfmXo1gljs3WmCz0oy1fXHy3DZjK3DQglZBGfNLA&amp;ved=2ahUKEwiGkonluveTAxVvmIkEHYaCB1EQ0NsOegQIAxAB&amp;aep=10&amp;ntc=1&amp;mstk=AUtExfADSnBoTFYQ58dVQkXN_aQXZ4L6a65crdz5xGvv-LQZ7bJLh99McEtJ-uv_j1VFl0oYdE4wRTcNNxl-eMnQVnr-63y1q6HG4De5ZDLmvR5F84hE-4X-ZOaE9RoUxDSLQJKq1nl9jsvoX81tnFr-2du_z3uLg8SDVLgniyUmyaqe010ABm-KtUB3t0W83CmZeCPpLBQqdF9cwUE3cblpc0zHVYUKleqjJZd8yVNwPSlF90GhEu-lpUywNYju2RCDGt2YfbWxIpRLt1gvhmXPjeyTJ7juzYdbBqs7DDr-fowll0gdMvBxLLqWShgLf3mA9jwjlBanCRPfbw&amp;csuir=1&amp;mtid=YYHjae2JD-z9ptQP2LbOyA0&amp;lns_mode=cvst&amp;atvm=2&amp;udm=50">Org Mode</a>
+<ul class="org-ul">
+<li><a href="https://orgmode.org/manual/Adding-Hyperlink-Types.html">Adding Hyperlink Types (The Org Manual)</a></li>
+</ul></li>
+<li><a href="https://www.gnu.org/software/hyperbole/">Hyperbole</a> 
+<ul class="org-ul">
+<li><a href="https://www.chiply.dev/post-hyperbole-implicit-buttons">Hyperbole Implicit Buttons: Build your Hyperverse | Charlie Holland's Blog</a></li>
+</ul></li>
+<li><a href="https://github.com/oantolin/embark">Embark</a> finders and embark-act
+<ul class="org-ul">
+<li><a href="https://karthinks.com/software/fifteen-ways-to-use-embark/">Fifteen ways to use Embark | Karthinks</a></li>
+</ul></li>
+<li><a href="https://github.com/jyp/cmap/blob/main/cmap.el">cmap</a> keymaps</li>
+<li><a href="https://github.com/kickingvegas/anju/blob/main/lisp/anju-context-menu.el">Anju</a></li>
+</ul>
+<div><a href="https://sachachua.com/blog/2026/12/comparative-emacsology-context-specific-actions-in-org-mode-embark-hyperbole-cmap-anju/index.org">View Org source for this post</a></div>
+<p>You can <a href="mailto:sacha@sachachua.com?subject=Comment%20on%20https%3A%2F%2Fsachachua.com%2Fblog%2F2026%2F12%2Fcomparative-emacsology-context-specific-actions-in-org-mode-embark-hyperbole-cmap-anju%2F&body=Name%20you%20want%20to%20be%20credited%20by%20(if%20any)%3A%20%0AMessage%3A%20%0ACan%20I%20share%20your%20comment%20so%20other%20people%20can%20learn%20from%20it%3F%20Yes%2FNo%0A">e-mail me at sacha@sachachua.com</a>.</p>

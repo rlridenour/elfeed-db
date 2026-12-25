@@ -1,0 +1,397 @@
+<p>Now that we know how to expand abbreviations and complete text dynamically, perhaps it&rsquo;s time to make Emacs write entire chunks of text for us. This brings us to <strong>templates</strong>.</p>
+<h1 id="a-template-is-a-template-or-is-it">A Template Is a Template, or Is It?
+</h1><p>What exactly is a <strong>template</strong>? The idea is to insert some frequently used text while still allowing us to customize and fill in selected parts. Examples? Glad you asked.</p>
+<p>Consider this rather unambitious Python module:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-python" data-lang="python"><span style="display:flex;"><span><span style="color:#75715e">#!/usr/bin/env python3</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#e6db74">&#34;&#34;&#34;
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">My brand-new, shiny Python module.
+</span></span></span><span style="display:flex;"><span><span style="color:#e6db74">&#34;&#34;&#34;</span>
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span><span style="color:#66d9ef">if</span> __name__ <span style="color:#f92672">==</span> <span style="color:#e6db74">&#34;__main__&#34;</span>:
+</span></span><span style="display:flex;"><span> <span style="color:#66d9ef">pass</span>
+</span></span></code></pre></div><p>Emacs could ask us for the docstring and leave point inside the <code>if</code> block, with the proper indentation already in place.</p>
+<p>Or consider the front matter of an article on my Hugo-powered blog:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span>---
+</span></span><span style="display:flex;"><span><span style="color:#f92672">date</span>: <span style="color:#e6db74">&#34;2026-12-24T23:15:37+01:00&#34;</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">math</span>: <span style="color:#66d9ef">false</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">license</span>: <span style="color:#e6db74">&#34;CC BY-NC-SA 4.0&#34;</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">hidden</span>: <span style="color:#66d9ef">false</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">comments</span>: <span style="color:#66d9ef">true</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">draft</span>: <span style="color:#66d9ef">false</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">tags</span>:
+</span></span><span style="display:flex;"><span> - <span style="color:#ae81ff">Software</span>
+</span></span><span style="display:flex;"><span> - <span style="color:#ae81ff">Emacs</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">categories</span>:
+</span></span><span style="display:flex;"><span> - <span style="color:#ae81ff">Emacs</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">series</span>:
+</span></span><span style="display:flex;"><span> - <span style="color:#ae81ff">Emacs, King of Editors</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">title</span>: <span style="color:#e6db74">&#34;A Skeleton, Just in Tempo&#34;</span>
+</span></span><span style="display:flex;"><span><span style="color:#f92672">description</span>: <span style="color:#e6db74">&#34;Templates, Skeleton, Tempo, and Auto Insert&#34;</span>
+</span></span><span style="display:flex;"><span>---
+</span></span></code></pre></div><p>Emacs could fill in the date automatically, ask for a title, and put point between the quotation marks in <code>description</code>, ready for us to type. It could even ask us about every field.</p>
+<p>Two built-in facilities, <code>skeleton</code> and <code>tempo</code>, handle this remarkably well. We&rsquo;ll also look at a third mechanism, <code>auto-insert</code>, which can trigger a template when we create a file.</p>
+
+ <blockquote>
+ <p>Both <code>skeleton</code> and <code>tempo</code> let us define templates in Emacs Lisp. During experiments, a scratch buffer is perfectly adequate. Once a template becomes useful, however, it&rsquo;s worth preserving it in a <code>.el</code> file.</p>
+
+ </blockquote>
+<h1 id="loading-our-own-emacs-lisp-files">Loading Our Own Emacs Lisp Files
+</h1><p>We could put every function, template, and experiment into <code>init.el</code>. Eventually, though, this becomes rather like keeping all our possessions in one enormous drawer. Splitting the configuration into modules is much more pleasant.</p>
+<h2 id="load"><code>load</code>
+</h2><p>Suppose our code lives in <code>~/.emacs.d/experiments/my-templates.el</code>:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(<span style="color:#a6e22e">load</span> (<span style="color:#a6e22e">expand-file-name</span> <span style="color:#e6db74">&#34;experiments/my-templates.el&#34;</span>
+</span></span><span style="display:flex;"><span> user-emacs-directory))
+</span></span></code></pre></div><p>The second argument, <code>NOERROR</code>, makes a missing file harmless:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(<span style="color:#a6e22e">load</span> (<span style="color:#a6e22e">expand-file-name</span> <span style="color:#e6db74">&#34;experiments/my-templates.el&#34;</span>
+</span></span><span style="display:flex;"><span> user-emacs-directory)
+</span></span><span style="display:flex;"><span> <span style="color:#66d9ef">t</span>)
+</span></span></code></pre></div><p>This does <strong>not</strong> suppress errors in a file that actually exists. Which is probably for the best: Lisp mistakes should still hurt a little.</p>
+<h2 id="load-path-and-require"><code>load-path</code> and <code>require</code>
+</h2><p>At the end of <code>my-templates.el</code>, we can write:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(provide <span style="color:#e6db74">&#39;my-templates</span>)
+</span></span></code></pre></div><p>And in <code>init.el</code>:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(add-to-list <span style="color:#e6db74">&#39;load-path</span>
+</span></span><span style="display:flex;"><span> (<span style="color:#a6e22e">expand-file-name</span> <span style="color:#e6db74">&#34;experiments&#34;</span> user-emacs-directory))
+</span></span><span style="display:flex;"><span>(require <span style="color:#e6db74">&#39;my-templates</span>)
+</span></span></code></pre></div><p><code>load-path</code> contains the directories where Emacs looks for Lisp libraries. <code>require</code> loads a feature if it has not already been provided. In the usual arrangement, the file name matches the feature name.</p>
+<h2 id="the-user-lisp-directory-in-emacs-31">The User Lisp Directory in Emacs 31
+</h2><p>Emacs 31 can automatically prepare files in an existing directory specified by <code>user-lisp-directory</code> (usually a <code>user-lisp/</code> directory beneath <code>user-emacs-directory</code>). This makes the libraries available to load and prepares their autoloads, without manually adding every path.</p>
+<p>We can still use <code>(require 'my-templates)</code> when we need the entire module immediately. Simply placing a file there does <strong>not</strong> mean that all its top-level forms are unconditionally executed during startup.</p>
+<h2 id="use-package"><code>use-package</code>
+</h2><p>Since Emacs 29, <code>use-package</code> has been bundled with Emacs. Its job is to configure and arrange the loading of libraries; it is not a wholesale replacement for the older <code>package.el</code> package manager.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(use-package my-templates
+</span></span><span style="display:flex;"><span> :load-path <span style="color:#e6db74">&#34;experiments/&#34;</span>
+</span></span><span style="display:flex;"><span> :demand <span style="color:#66d9ef">t</span>)
+</span></span></code></pre></div><p>If the library is already discoverable through <code>load-path</code>, the <code>:load-path</code> keyword isn&rsquo;t necessary. <code>:demand t</code> requests immediate loading; otherwise a <code>use-package</code> declaration does not necessarily load our file at startup. Our own library should still finish with <code>(provide 'my-templates)</code>.</p>
+<p>For experimentation, <code>M-x eval-buffer</code>, <code>M-x eval-region</code>, and <code>M-x load-file</code> are generally enough. No restart required. It&rsquo;s remarkable how much satisfaction one can get from <em>not</em> restarting an editor.</p>
+<h1 id="skeleton">Skeleton
+</h1><p><code>Skeleton</code> is a built-in template language and insertion engine. We define a skeleton using the <code>define-skeleton</code> macro:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(define-skeleton c-function
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Insert a simple C function.&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Function name: &#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;int &#34;</span> str <span style="color:#e6db74">&#34;(void) {&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#a6e22e">&gt;</span> <span style="color:#e6db74">&#34;return 0;&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;}&#34;</span> \n)
+</span></span></code></pre></div><p>Run <code>M-x c-function</code>, enter a function name, and Emacs inserts the code. The symbol <code>str</code> refers to our answer to the main prompt. It can be reused:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(define-skeleton say-it-twice
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Ask once, insert twice.&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;What shall I insert? &#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;First occurrence: &#34;</span> str \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Second occurrence: &#34;</span> str \n)
+</span></span></code></pre></div><p>Using <code>str</code> twice does <strong>not</strong> ask the question twice. It inserts the answer we already gave. What if we need several answers? Well, in Emacs, Lisp is never far away.</p>
+<h2 id="invoking-skeletons">Invoking Skeletons
+</h2><p><code>define-skeleton</code> creates an interactive command with the name we supplied. We can assign a key binding:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(global-set-key (kbd <span style="color:#e6db74">&#34;C-c f&#34;</span>) <span style="color:#a6e22e">#&#39;</span>c-function)
+</span></span></code></pre></div><p>Or we can recruit the abbreviation machinery from the previous article:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(define-abbrev global-abbrev-table <span style="color:#e6db74">&#34;fc&#34;</span> <span style="color:#e6db74">&#34;&#34;</span> <span style="color:#a6e22e">#&#39;</span>c-function)
+</span></span></code></pre></div><p>The abbreviation expands into an empty string and runs the skeleton command. We could use a longer and more descriptive name, but <code>fc</code> is rather difficult to improve upon for brevity.</p>
+<h2 id="skeleton-syntax">Skeleton Syntax
+</h2><p>Here are some of the most useful elements:</p>
+<table>
+ <thead>
+ <tr>
+ <th>Element</th>
+ <th>Meaning</th>
+ </tr>
+ </thead>
+ <tbody>
+ <tr>
+ <td><code>str</code></td>
+ <td>Insert the answer to the main prompt</td>
+ </tr>
+ <tr>
+ <td><code>_</code></td>
+ <td>Mark an <em>interesting point</em> to return to; can also accommodate existing text</td>
+ </tr>
+ <tr>
+ <td><code>-</code></td>
+ <td>Set the final point position without region-wrapping behavior</td>
+ </tr>
+ <tr>
+ <td><code>\n</code></td>
+ <td>Start a new line and indent according to the current major mode</td>
+ </tr>
+ <tr>
+ <td><code>&gt;</code></td>
+ <td>Indent the current line</td>
+ </tr>
+ <tr>
+ <td><code>@</code></td>
+ <td>Save the current position in <code>skeleton-positions</code></td>
+ </tr>
+ <tr>
+ <td><code>-2</code> (or <code>-N</code>)</td>
+ <td>Delete <code>N</code> preceding characters</td>
+ </tr>
+ <tr>
+ <td><code>v1</code>, <code>v2</code></td>
+ <td>Local variables available to the skeleton</td>
+ </tr>
+ <tr>
+ <td><code>&amp;</code></td>
+ <td>Process the next element if the previous one <strong>moved point</strong></td>
+ </tr>
+ <tr>
+ <td><code>|</code></td>
+ <td>Process the next element if the previous one <strong>did not move point</strong></td>
+ </tr>
+ <tr>
+ <td><code>?x</code></td>
+ <td>Insert the literal character <code>x</code>; <code>?\n</code> means a literal newline character</td>
+ </tr>
+ <tr>
+ <td><code>(expression)</code></td>
+ <td>Evaluate Lisp and interpret its result as a skeleton element</td>
+ </tr>
+ <tr>
+ <td><code>'(expression)</code></td>
+ <td>Evaluate Lisp for side effects, without inserting its result</td>
+ </tr>
+ </tbody>
+</table>
+<p>The symbols <code>&amp;</code> and <code>|</code> deserve special attention. They do <strong>not</strong> simply test whether a Lisp expression returned <code>nil</code>: they test whether the preceding element moved point. Nor is <code>|</code> a magical separator that automatically inserts commas between loop iterations. That particular misunderstanding can produce some remarkably inventive punctuation.</p>
+<h2 id="more-than-one-question">More Than One Question
+</h2><p>We can call <code>skeleton-read</code> explicitly to request additional values:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(define-skeleton employee-record
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Insert an employee record.&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#66d9ef">nil</span>
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;First name: &#34;</span> (skeleton-read <span style="color:#e6db74">&#34;First name: &#34;</span>) \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Last name: &#34;</span> (skeleton-read <span style="color:#e6db74">&#34;Last name: &#34;</span>) \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;City: &#34;</span> (skeleton-read <span style="color:#e6db74">&#34;City: &#34;</span>) \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Position: &#34;</span> _ <span style="color:#e6db74">&#34; (and not a word about the salary!)&#34;</span> \n)
+</span></span></code></pre></div><p>Three questions, followed by a field left for manual editing. This is getting closer to our Hugo front matter example:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(define-skeleton my-hugo-emacs-preamble
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Insert the front matter of a Hugo article about Emacs.&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Post title: &#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;---&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;date: \&#34;&#34;</span> (<span style="color:#a6e22e">format-time-string</span> <span style="color:#e6db74">&#34;%Y-%m-%dT%H:%M:%S%:z&#34;</span>) <span style="color:#e6db74">&#34;\&#34;&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;math: false&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;license: \&#34;CC BY-NC-SA 4.0\&#34;&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;hidden: false&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;comments: true&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;draft: true&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;tags:&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34; - Software&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34; - Emacs&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;categories:&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34; - Emacs&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;series:&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34; - Emacs, King of Editors&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;title: &#34;</span> (<span style="color:#a6e22e">prin1-to-string</span> str) \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;description: \&#34;&#34;</span> _ <span style="color:#e6db74">&#34;\&#34;&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;---&#34;</span> \n)
+</span></span></code></pre></div><p>The date is generated when the skeleton runs. The <code>%:z</code> format includes the current time-zone offset instead of assuming that it will always be <code>+01:00</code>. The <code>_</code> marker leaves point inside <code>description</code>, and <code>draft: true</code> helps prevent accidental publication.</p>
+<p>This example performs Lisp string quoting via <code>prin1-to-string</code> for the title. For arbitrary YAML special characters, we&rsquo;d need a proper YAML serializer rather than pretending a few substitutions can solve everything.</p>
+<h2 id="subskeletons-and-loops">Subskeletons and Loops
+</h2><p>An element can itself be another skeleton: a list beginning with an interactor. It repeats as long as the user supplies nonempty input.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(define-skeleton shopping-list
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Insert a shopping list.&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#66d9ef">nil</span>
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Shopping list:&#34;</span> \n
+</span></span><span style="display:flex;"><span> (<span style="color:#e6db74">&#34;Next item (Enter finishes): &#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;- &#34;</span> str \n)
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;That should be everything.&#34;</span> \n)
+</span></span></code></pre></div><p>An empty <code>Enter</code> ends the subskeleton normally. <code>C-g</code>, on the other hand, interrupts insertion; those are not equivalent actions. Subskeletons can themselves contain subskeletons, although at some point the shopping list starts to resemble a programming project.</p>
+<h3 id="commas-without-deleting-the-last-one">Commas Without Deleting the Last One
+</h3><p>One strategy is to append <code>&quot;, &quot;</code> after every argument and then use <code>-2</code> to delete the final separator. Unfortunately, if there are no arguments, those two characters will be removed from something else. Let&rsquo;s instead record whether the first argument has already been inserted:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(define-skeleton function-call
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Insert a function call.&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Function name: &#34;</span>
+</span></span><span style="display:flex;"><span> str <span style="color:#e6db74">&#34;(&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">&#39;</span>(setq v1 <span style="color:#66d9ef">nil</span>)
+</span></span><span style="display:flex;"><span> (<span style="color:#e6db74">&#34;Argument (Enter finishes): &#34;</span>
+</span></span><span style="display:flex;"><span> (prog1 (<span style="color:#a6e22e">concat</span> (if v1 <span style="color:#e6db74">&#34;, &#34;</span> <span style="color:#e6db74">&#34;&#34;</span>) str)
+</span></span><span style="display:flex;"><span> (setq v1 <span style="color:#66d9ef">t</span>)))
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;)&#34;</span> _)
+</span></span></code></pre></div><p>The first argument gets no comma, and subsequent arguments do. The local variable <code>v1</code> remembers whether an argument has already appeared; <code>prog1</code> returns the constructed string after updating that variable. At this point, even our simple list of arguments is beginning to look suspiciously like software.</p>
+<h2 id="remembering-positions-and-handling-interruptions">Remembering Positions and Handling Interruptions
+</h2><p>The <code>@</code> element stores a position in <code>skeleton-positions</code>, making it possible for extra Lisp code to operate on particular parts of the generated text. In simple templates, <code>_</code> is usually enough.</p>
+<p>There is also a <code>resume:</code> element. Normally skipped, it allows selected processing to continue after insertion is interrupted with <code>C-g</code>. This is an interruption-handling facility, <strong>not</strong> the way an ordinary subskeleton finishes when the user enters an empty answer. For elaborate cleanup, a separate Elisp function is usually easier to understand and maintain.</p>
+<h2 id="wrapping-existing-code">Wrapping Existing Code
+</h2><p>The <code>_</code> element can also identify a place for existing text. When a skeleton command is called on an active region, the region can be surrounded by the generated material:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(define-skeleton python-try-except
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Wrap selected Python code in try/except.&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#66d9ef">nil</span>
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;try:&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#a6e22e">&gt;</span> _ \n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;except Exception:&#34;</span> \n
+</span></span><span style="display:flex;"><span> <span style="color:#a6e22e">&gt;</span> <span style="color:#e6db74">&#34;pass&#34;</span> \n)
+</span></span></code></pre></div><p>Indentation depends on the major mode and the selected region. Try it in <code>python-mode</code> with several lines of code. Skeleton is a template facility, not a complete code formatter.</p>
+<h1 id="tempo">Tempo
+</h1><p><code>Tempo</code> is another built-in template system. Its particularly useful feature is support for <strong>multiple points of interest</strong>, which we can fill in or navigate between later.</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(require <span style="color:#e6db74">&#39;tempo</span>)
+</span></span><span style="display:flex;"><span>(setq tempo-interactive <span style="color:#66d9ef">t</span>)
+</span></span></code></pre></div><p>When <code>tempo-interactive</code> is non-nil, <code>(p &quot;Prompt: &quot;)</code> asks for a value in the minibuffer. Otherwise, it creates a mark for later editing. Uppercase <code>P</code> forces a prompt regardless of that setting.</p>
+<h2 id="defining-a-template">Defining a Template
+</h2><div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(tempo-define-template
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;employee-record&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">&#39;</span>(<span style="color:#e6db74">&#34;First name: &#34;</span> (p <span style="color:#e6db74">&#34;First name: &#34;</span>) n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Last name: &#34;</span> (p <span style="color:#e6db74">&#34;Last name: &#34;</span>) n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Address: &#34;</span> (p <span style="color:#e6db74">&#34;Address: &#34;</span>) n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Remarks: &#34;</span> (p <span style="color:#e6db74">&#34;What&#39;s wrong with Skeleton? &#34;</span>) n)
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;emp&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Insert an employee record.&#34;</span>)
+</span></span></code></pre></div><p>Four independent fields! You may stop rubbing your eyes; it really does work that way.</p>
+<p>Tempo creates the command <code>M-x tempo-template-employee-record</code>. We can bind it to a key:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(global-set-key (kbd <span style="color:#e6db74">&#34;C-c t&#34;</span>) <span style="color:#a6e22e">#&#39;</span>tempo-template-employee-record)
+</span></span></code></pre></div><p>Or type the tag <code>emp</code> and invoke <code>M-x tempo-complete-tag</code>. The familiar abbreviation mechanism works too:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(define-abbrev global-abbrev-table
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;er&#34;</span> <span style="color:#e6db74">&#34;&#34;</span> <span style="color:#a6e22e">#&#39;</span>tempo-template-employee-record)
+</span></span></code></pre></div><p>With noninteractive fields, <code>M-x tempo-forward-mark</code> and <code>M-x tempo-backward-mark</code> move between the places that remain to be filled in.</p>
+<h2 id="tempo-syntax">Tempo Syntax
+</h2><table>
+ <thead>
+ <tr>
+ <th>Element</th>
+ <th>Meaning</th>
+ </tr>
+ </thead>
+ <tbody>
+ <tr>
+ <td><code>&quot;text&quot;</code></td>
+ <td>Insert literal text</td>
+ </tr>
+ <tr>
+ <td><code>n</code></td>
+ <td>Insert a newline</td>
+ </tr>
+ <tr>
+ <td><code>n&gt;</code></td>
+ <td>Insert a newline and indent</td>
+ </tr>
+ <tr>
+ <td><code>&gt;</code></td>
+ <td>Indent the current line</td>
+ </tr>
+ <tr>
+ <td><code>p</code></td>
+ <td>Save a point of interest for later editing</td>
+ </tr>
+ <tr>
+ <td><code>(p &quot;Prompt: &quot;)</code></td>
+ <td>Ask when <code>tempo-interactive</code> is enabled; otherwise save a mark</td>
+ </tr>
+ <tr>
+ <td><code>(P &quot;Prompt: &quot;)</code></td>
+ <td>Ask regardless of <code>tempo-interactive</code></td>
+ </tr>
+ <tr>
+ <td><code>(p &quot;Prompt: &quot; name)</code></td>
+ <td>Save the response under a name</td>
+ </tr>
+ <tr>
+ <td><code>(s name)</code></td>
+ <td>Reinsert a previously saved response</td>
+ </tr>
+ <tr>
+ <td><code>r</code>, <code>r&gt;</code></td>
+ <td>Insert a selected region when invoked appropriately; <code>r&gt;</code> also indents</td>
+ </tr>
+ <tr>
+ <td><code>(lisp-expression)</code></td>
+ <td>Evaluate Lisp and interpret its result as a template element</td>
+ </tr>
+ <tr>
+ <td><code>(l element1 element2 ...)</code></td>
+ <td>A special returned list containing several template elements</td>
+ </tr>
+ </tbody>
+</table>
+<p>A normal Lisp expression can generate a date directly:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(tempo-define-template
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;current-date&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">&#39;</span>(<span style="color:#e6db74">&#34;Today is &#34;</span> (<span style="color:#a6e22e">format-time-string</span> <span style="color:#e6db74">&#34;%Y-%m-%d&#34;</span>) n)
+</span></span><span style="display:flex;"><span> <span style="color:#66d9ef">nil</span>
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Insert today&#39;s date.&#34;</span>)
+</span></span></code></pre></div><p>No <code>(l ...)</code> wrapper is needed. The special <code>l</code> form matters when the <em>result of an expression</em> needs to represent several template elements.</p>
+<h3 id="named-fields">Named Fields
+</h3><div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(tempo-define-template
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;hello-name&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">&#39;</span>((P <span style="color:#e6db74">&#34;Your name: &#34;</span> person) n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Welcome back, &#34;</span> (s person) <span style="color:#e6db74">&#34;!&#34;</span> n)
+</span></span><span style="display:flex;"><span> <span style="color:#66d9ef">nil</span>
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Ask once and reuse the answer.&#34;</span>)
+</span></span></code></pre></div><p>So Tempo remembers things too — and even lets us use names more descriptive than <code>v1</code> and <code>v2</code>.</p>
+<h2 id="calling-another-template">Calling Another Template
+</h2><p>Tempo doesn&rsquo;t have precisely the same repeating subskeleton facility as Skeleton, but it can run arbitrary Lisp, including another generated template command:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(tempo-define-template
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;header-block&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">&#39;</span>(<span style="color:#e6db74">&#34;/* === &#34;</span> (P <span style="color:#e6db74">&#34;Section: &#34;</span>) <span style="color:#e6db74">&#34; === */&#34;</span> n)
+</span></span><span style="display:flex;"><span> <span style="color:#66d9ef">nil</span>
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Insert a section header.&#34;</span>)
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>(tempo-define-template
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;c-file-skeleton&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#f92672">&#39;</span>((progn (tempo-template-header-block) <span style="color:#66d9ef">nil</span>)
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;#include &lt;stdio.h&gt;&#34;</span> n n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;int main(void) {&#34;</span> n&gt;
+</span></span><span style="display:flex;"><span> p n
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;}&#34;</span> n)
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;cskel&#34;</span>
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Insert a minimal C source file.&#34;</span>)
+</span></span></code></pre></div><p>The <code>progn</code> runs the other template and returns <code>nil</code>, preventing its return value from being interpreted as more text to insert. For truly elaborate behavior, we&rsquo;re back to ordinary Elisp. What a surprise.</p>
+<h1 id="auto-insert">Auto Insert
+</h1><p><code>auto-insert</code> answers a different question: <strong>when should a template be inserted, and which one should it be?</strong> It can insert a prepared file or invoke an Elisp function (including Skeleton or Tempo commands) when we visit a new, empty file.</p>
+<p>In <code>init.el</code>:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(require <span style="color:#e6db74">&#39;autoinsert</span>)
+</span></span><span style="display:flex;"><span>(setq auto-insert-query <span style="color:#66d9ef">nil</span>)
+</span></span><span style="display:flex;"><span>(auto-insert-mode <span style="color:#ae81ff">1</span>)
+</span></span></code></pre></div><p>Disabling the confirmation question is convenient once our rules are trustworthy. During initial experiments, leaving the question enabled may be wiser.</p>
+<h2 id="template-files">Template Files
+</h2><div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(setq auto-insert-directory
+</span></span><span style="display:flex;"><span> (locate-user-emacs-file <span style="color:#e6db74">&#34;auto-insert/&#34;</span>))
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>(define-auto-insert <span style="color:#e6db74">&#34;\\.cpp\\&#39;&#34;</span> <span style="color:#e6db74">&#34;template.cpp&#34;</span>)
+</span></span><span style="display:flex;"><span>(define-auto-insert <span style="color:#e6db74">&#34;\\.py\\&#39;&#34;</span> <span style="color:#e6db74">&#34;template.py&#34;</span>)
+</span></span><span style="display:flex;"><span>(define-auto-insert <span style="color:#e6db74">&#34;\\.\\(hpp\\|h\\)\\&#39;&#34;</span> <span style="color:#e6db74">&#34;template.hpp&#34;</span>)
+</span></span></code></pre></div><p>Place the template files in <code>auto-insert-directory</code>. Their contents are inserted as-is: Auto Insert will not somehow know what <code>%DATE%</code>, <code>%CLASS%</code>, or <code>%FILE%</code> should mean.</p>
+<h2 id="auto-insert-meets-skeleton-and-tempo">Auto Insert Meets Skeleton and Tempo
+</h2><p>We can invoke existing commands instead of inserting a static file:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(define-auto-insert <span style="color:#e6db74">&#34;\\.sh\\&#39;&#34;</span> <span style="color:#a6e22e">#&#39;</span>my-shell-skeleton)
+</span></span><span style="display:flex;"><span>(define-auto-insert <span style="color:#e6db74">&#34;\\.py\\&#39;&#34;</span> <span style="color:#a6e22e">#&#39;</span>tempo-template-python-starter)
+</span></span></code></pre></div><p>Naturally, these functions must be defined first.</p>
+<p>And if we insist on keeping templates in ordinary files, with placeholders such as <code>%DATE%</code> and <code>%FILE%</code>, we can perform substitutions after insertion:</p>
+<div class="highlight"><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-elisp" data-lang="elisp"><span style="display:flex;"><span>(defun my-template-replacements ()
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;Replace placeholders in the current buffer.&#34;</span>
+</span></span><span style="display:flex;"><span> (save-excursion
+</span></span><span style="display:flex;"><span> (<span style="color:#a6e22e">goto-char</span> (<span style="color:#a6e22e">point-min</span>))
+</span></span><span style="display:flex;"><span> (while (<span style="color:#a6e22e">search-forward</span> <span style="color:#e6db74">&#34;%DATE%&#34;</span> <span style="color:#66d9ef">nil</span> <span style="color:#66d9ef">t</span>)
+</span></span><span style="display:flex;"><span> (<span style="color:#a6e22e">replace-match</span> (<span style="color:#a6e22e">format-time-string</span> <span style="color:#e6db74">&#34;%Y-%m-%d&#34;</span>) <span style="color:#66d9ef">t</span> <span style="color:#66d9ef">t</span>))
+</span></span><span style="display:flex;"><span> (<span style="color:#a6e22e">goto-char</span> (<span style="color:#a6e22e">point-min</span>))
+</span></span><span style="display:flex;"><span> (while (<span style="color:#a6e22e">search-forward</span> <span style="color:#e6db74">&#34;%FILE%&#34;</span> <span style="color:#66d9ef">nil</span> <span style="color:#66d9ef">t</span>)
+</span></span><span style="display:flex;"><span> (<span style="color:#a6e22e">replace-match</span> (<span style="color:#a6e22e">file-name-nondirectory</span>
+</span></span><span style="display:flex;"><span> (or <span style="color:#a6e22e">buffer-file-name</span> <span style="color:#e6db74">&#34;&#34;</span>))
+</span></span><span style="display:flex;"><span> <span style="color:#66d9ef">t</span> <span style="color:#66d9ef">t</span>))))
+</span></span><span style="display:flex;"><span>
+</span></span><span style="display:flex;"><span>(define-auto-insert
+</span></span><span style="display:flex;"><span> <span style="color:#e6db74">&#34;\\.py\\&#39;&#34;</span>
+</span></span><span style="display:flex;"><span> [<span style="color:#e6db74">&#34;template.py&#34;</span> my-template-replacements])
+</span></span></code></pre></div><p>The vector specifies consecutive actions: insert the template file, then call the replacement function. <code>save-excursion</code> preserves point while the substitutions happen.</p>
+<p>And there we are: we&rsquo;ve built a small template-processing system of our own, despite initially needing nothing more than a couple of lines of blog front matter.</p>
+<h1 id="which-mechanism-should-we-use">Which Mechanism Should We Use?
+</h1><table>
+ <thead>
+ <tr>
+ <th>Mechanism</th>
+ <th>What it does best</th>
+ </tr>
+ </thead>
+ <tbody>
+ <tr>
+ <td><code>skeleton</code></td>
+ <td>Interactive generation, prompts, loops, and wrapping existing code</td>
+ </tr>
+ <tr>
+ <td><code>tempo</code></td>
+ <td>Multiple fields, navigable marks, and completion tags</td>
+ </tr>
+ <tr>
+ <td><code>auto-insert</code></td>
+ <td>Choosing and triggering templates for new files</td>
+ </tr>
+ </tbody>
+</table>
+<p>There&rsquo;s no requirement to choose only one. Auto Insert can invoke Skeleton or Tempo, and either of those can rely on ordinary Emacs Lisp.</p>
+<p>Templates are a fascinating subject, but advanced examples can lead to writing rather a lot of Lisp. This can consume a surprising number of hours. I know because this article took a week to finish — mostly because I was far too busy <em>creating templates</em> to write about them.</p>
+<p>And since today just happens to be December 24, 2026: <strong>Merry Christmas!</strong> May your templates always expand correctly and your generated code compile on the first attempt.</p>

@@ -1,0 +1,71 @@
+<p>Or, come back CLOS, some things are forgiven.</p>
+<!-- more-->
+
+<p>Quite often I want an object with some kind of field where</p>
+
+<ul>
+ <li>the field may or may not have been set to a specific value;</li>
+ <li>if it has not been set you can know this;</li>
+ <li>if it has not been set it will have a default value;</li>
+ <li>and perhaps it is only legal to set it once.</li></ul>
+
+<p>This is similar to the behaviour of optional &amp; keyword arguments in CL. A function definition like</p>
+
+<pre class="brush: lisp"><code>(defun foo (... &amp;key (test #'eql testp) ...)
+  ...)</code></pre>
+
+<p>lets the body of the function know whether the keyword argument <code>test</code> was provided or not, and if it was not provided lets it have a default value. The behaviour of non-required arguments in CL is one of its best &amp; most carefully thought-out features: I have spent more time than I want to think about writing Python boilerplate to provide what CL just gives you for free.</p>
+
+<p>Well, CLOS provides the notion of slots being unbound, athough assuming you don&rsquo;t want to be poking into the guts of your objects, you might want to define a predicate rather than exposing the slot name. And this doesn&rsquo;t provide default values of course: if the slot has a default value provided by an initform, it&rsquo;s not unbound.</p>
+
+<p>Well, you can do this:</p>
+
+<pre class="brush: lisp"><code>(defmacro define-slot-accessor (name class slot-name &amp;key
+                                     (default nil) (writer t)
+                                     (write-once nil)
+                                     (boundp-predicate nil))
+  "Define some useful accessors for slots.
+
+This defines a reader for a slot which returns a default value if it unbound and
+ whether the slot is bound as a second value.  if WRITER is true,
+which is the default, then it also defines a writer.
+
+If WRITE-ONCE is given the slot may be written only if it is unbound.
+
+If BOUNDP-PREDICATE is given a predicate with that name is defined
+which returns true if the slot is bound."
+  `(progn
+     (defmethod ,name ((o ,class))
+       (if (slot-boundp o ',slot-name)
+           (values (slot-value o ',slot-name) t)
+         (values ,default nil)))
+     ,@(if writer
+           `((defmethod (setf ,name) (new (o ,class))
+               ,@(if write-once
+                   `((when (slot-boundp o ',slot-name)
+                      (error "~S is already bound" ',slot-name)))
+                   '())
+               (setf (slot-value o ',slot-name) new)))
+         '())
+     ,@(if boundp-predicate
+           `((defmethod ,boundp-predicate ((o ,class))
+               (slot-boundp o ',slot-name)))
+         ())
+     ',name))</code></pre>
+
+<p>And now</p>
+
+<pre class="brush: lisp"><code>(defclass weapon ()
+  (explosivity :initarg :explosivity))
+
+(define-slot-accessor weapon-explosivity weapon explosivity
+                      :default 'very)</code></pre>
+
+<p>and</p>
+
+<pre class="brush: lisp"><code>&gt; (weapon-explosivity (make-instance 'weapon))
+
+very
+nil</code></pre>
+
+<p>I find this useful, anyway.</p>
